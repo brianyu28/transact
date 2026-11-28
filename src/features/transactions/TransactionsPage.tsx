@@ -32,7 +32,7 @@ export function TransactionsPage() {
     scrollTo.current = fn;
   }, []);
 
-  // New transactions default to the filtered account, else the first open account.
+  // New transactions start in the filtered account, else with no account so it can be typed.
   const filteredAccount =
     filter?.accountIds?.size === 1 ? ([...filter.accountIds][0] ?? null) : null;
   const rows = useRegisterRows(ids, filter, filteredAccount);
@@ -200,7 +200,7 @@ export function TransactionsPage() {
           editing === 'new' && !sheet ? (
             <TransactionEditor
               layout="row"
-              defaultAccountId={defaultAccountId}
+              defaultAccountId={filteredAccount}
               onDone={stopEditing}
             />
           ) : null
@@ -243,7 +243,7 @@ export function TransactionsPage() {
               key={editing}
               layout="stack"
               transaction={editingTransaction}
-              defaultAccountId={defaultAccountId}
+              defaultAccountId={filteredAccount}
               onDone={stopEditing}
             />
           )}

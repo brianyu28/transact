@@ -20,6 +20,8 @@
 .input {
   height: 24px;
   min-height: 24px;
+  // Mantine's xs line-height is sized for a 30px field; Safari's date segments use it.
+  line-height: 22px;
   padding-inline: 6px;
   border-color: var(--tx-border);
   background: var(--tx-bg);
