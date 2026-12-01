@@ -11,8 +11,8 @@ const DATE_OPTIONS: Record<DateFormatPref, Intl.DateTimeFormatOptions> = {
 };
 
 export interface Formatters {
-  /** Compact money, e.g. "$12.3K". */
-  moneyCompact: (cents: Cents) => string;
+  /** Compact money, e.g. "$12.3K"; `fractionDigits` (default 1) adds precision, e.g. "$1.72M". */
+  moneyCompact: (cents: Cents, fractionDigits?: number) => string;
   money: (
     cents: Cents,
     options?: { sign?: 'auto' | 'always' | 'never'; symbol?: boolean },
@@ -32,7 +32,13 @@ export function useFormat(): Formatters {
       currency,
       locale,
       money: (cents, options) => formatMoney(cents, { currency, locale, ...options }),
-      moneyCompact: (cents) => formatMoney(cents, { currency, locale, notation: 'compact' }),
+      moneyCompact: (cents, fractionDigits) =>
+        formatMoney(cents, {
+          currency,
+          locale,
+          notation: 'compact',
+          fractionDigits: fractionDigits ?? 1,
+        }),
       date: (date) =>
         dateFormat === 'iso' ? date : formatDate(date, locale, DATE_OPTIONS[dateFormat]),
     }),

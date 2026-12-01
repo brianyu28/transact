@@ -17,12 +17,14 @@ export interface FormatMoneyOptions {
   sign?: 'auto' | 'always' | 'never';
   /** 'compact' gives e.g. "$12K" (for chart axes and tight spaces). */
   notation?: 'standard' | 'compact';
+  /** Compact notation only: decimals to show (default up to 1; 2+ pads, e.g. "$1.70M"). */
+  fractionDigits?: number;
 }
 
 const formatters = new Map<string, Intl.NumberFormat>();
 
 function formatter(opts: Required<FormatMoneyOptions>): Intl.NumberFormat {
-  const key = `${opts.locale}|${opts.currency}|${opts.symbol}|${opts.sign}|${opts.notation}`;
+  const key = `${opts.locale}|${opts.currency}|${opts.symbol}|${opts.sign}|${opts.notation}|${opts.fractionDigits}`;
   let f = formatters.get(key);
   if (!f) {
     const signDisplay = opts.sign === 'always' ? 'exceptZero' : opts.sign;
@@ -32,7 +34,11 @@ function formatter(opts: Required<FormatMoneyOptions>): Intl.NumberFormat {
         : { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
       signDisplay,
       ...(opts.notation === 'compact'
-        ? { notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits: 1 }
+        ? {
+            notation: 'compact',
+            minimumFractionDigits: opts.fractionDigits > 1 ? opts.fractionDigits : 0,
+            maximumFractionDigits: opts.fractionDigits,
+          }
         : {}),
     });
     formatters.set(key, f);
@@ -48,6 +54,7 @@ export function formatMoney(cents: Cents, options: FormatMoneyOptions = {}): str
     symbol: options.symbol ?? true,
     sign: options.sign ?? 'auto',
     notation: options.notation ?? 'standard',
+    fractionDigits: options.fractionDigits ?? 1,
   };
   return formatter(opts).format(cents / 100);
 }

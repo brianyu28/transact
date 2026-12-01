@@ -12,3 +12,20 @@ export function niceTicks(min: number, max: number, target = 4): number[] {
   for (let v = start; v <= end + step / 2; v += step) ticks.push(Math.round(v * 1e6) / 1e6);
   return ticks;
 }
+
+/**
+ * Axis labels with just enough decimals to tell neighbouring ticks apart: a range like
+ * $1.70M–$1.78M reads "$1.70M, $1.72M, …" instead of "$1.7M" on every tick.
+ */
+export function tickLabels(
+  ticks: readonly number[],
+  format: (value: number, fractionDigits: number) => string,
+  maxDigits = 4,
+): string[] {
+  let labels: string[] = [];
+  for (let digits = 1; digits <= maxDigits; digits++) {
+    labels = ticks.map((t) => format(t, digits));
+    if (labels.every((l, i) => i === 0 || l !== labels[i - 1])) break;
+  }
+  return labels;
+}

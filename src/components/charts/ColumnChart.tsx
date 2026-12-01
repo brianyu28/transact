@@ -2,7 +2,7 @@ import { useElementSize } from '@mantine/hooks';
 import { clsx } from 'clsx';
 import { useState } from 'react';
 import type { Cents } from '@/lib/money';
-import { niceTicks } from './scale';
+import { niceTicks, tickLabels } from './scale';
 import styles from './ColumnChart.module.scss';
 
 export interface ColumnSeries {
@@ -22,7 +22,7 @@ interface ColumnChartProps {
   mode: 'stacked' | 'grouped';
   height: number;
   formatValue: (cents: Cents) => string;
-  formatAxis: (cents: Cents) => string;
+  formatAxis: (cents: Cents, fractionDigits?: number) => string;
   /** Accessible description; the data is also available as a table view. */
   label: string;
   /** Show a "Total" row in the tooltip (stacked charts). */
@@ -84,6 +84,7 @@ export function ColumnChart({
     }
   }
   const ticks = niceTicks(min, max);
+  const labels = tickLabels(ticks, formatAxis);
   const yMin = ticks[0] ?? 0;
   const yMax = ticks.at(-1) ?? 1;
   const innerW = Math.max(0, width - MARGIN.left - MARGIN.right);
@@ -161,7 +162,7 @@ export function ColumnChart({
       <div ref={ref} className={styles.plot} style={{ height }}>
         {width > 0 && (
           <svg width={width} height={height} role="img" aria-label={label}>
-            {ticks.map((t) => (
+            {ticks.map((t, i) => (
               <g key={t}>
                 <line
                   x1={MARGIN.left}
@@ -171,7 +172,7 @@ export function ColumnChart({
                   className={t === 0 ? styles.zero : styles.grid}
                 />
                 <text x={MARGIN.left - 6} y={y(t)} className={styles.yLabel}>
-                  {formatAxis(t)}
+                  {labels[i]}
                 </text>
               </g>
             ))}

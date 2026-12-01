@@ -4,6 +4,7 @@ import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { toEpochDay, type ISODate } from '@/lib/date';
 import type { Cents } from '@/lib/money';
+import { tickLabels } from './scale';
 import styles from './TimeSeriesChart.module.scss';
 
 interface TimeSeriesChartProps {
@@ -12,8 +13,8 @@ interface TimeSeriesChartProps {
   height: number;
   /** Full value for the tooltip, e.g. "$12,345.67". */
   formatValue: (cents: Cents) => string;
-  /** Compact value for the y-axis, e.g. "$12K". */
-  formatAxis: (cents: Cents) => string;
+  /** Compact value for the y-axis, e.g. "$12K"; more `fractionDigits` when ticks are close. */
+  formatAxis: (cents: Cents, fractionDigits?: number) => string;
   formatDate: (date: ISODate) => string;
   /** Accessible description of what's plotted. */
   label: string;
@@ -86,7 +87,11 @@ export function TimeSeriesChart({
             gap: 6,
             grid: { stroke: grid, width: 1 },
             ticks: { show: false },
-            values: (_u, ticks) => ticks.map((v) => fmtRef.current.formatAxis(Math.round(v * 100))),
+            values: (_u, ticks) =>
+              tickLabels(
+                ticks.map((v) => Math.round(v * 100)),
+                fmtRef.current.formatAxis,
+              ),
           },
         ],
         series: [
