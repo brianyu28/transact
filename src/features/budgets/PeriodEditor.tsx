@@ -1,12 +1,12 @@
 import { Button, Menu } from '@mantine/core';
 import { IconChevronDown } from '@tabler/icons-react';
-import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
 import type { CommandPayload } from '@/domain/commands';
 import { lineLabel } from '@/domain/budgets/views';
 import type { BudgetPeriod } from '@/domain/schema/types';
 import { useFormat } from '@/hooks/useFormat';
 import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
+import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
 import { AddBudgetLine } from './AddBudgetLine';
 import { BudgetLineHeader } from './BudgetLineHeader';
 import { BudgetLineRow } from './BudgetLineRow';
@@ -48,7 +48,7 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
             label={name}
             target={line.target}
             name={line.name}
-            amount={line.base}
+            amount={line.base + line.rollover}
             per={monthly ? 'this month' : 'this year'}
             note={line.note}
             plan={line.plan}
@@ -58,8 +58,9 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
             onName={(n) => {
               change(line.templateLineId, { name: n });
             }}
-            onAmount={(base) => {
-              change(line.templateLineId, { base });
+            onAmount={(budgeted) => {
+              // The rollover is part of the budgeted total; editing the total adjusts the base.
+              change(line.templateLineId, { base: budgeted - line.rollover });
             }}
             onNote={(note) => {
               change(line.templateLineId, { note });
@@ -81,7 +82,7 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
               label: 'Rolled over',
               summary:
                 line.rollover !== 0
-                  ? `${format.money(line.rollover, { sign: 'always' })} rolled over`
+                  ? `Includes ${format.money(line.rollover, { sign: 'always' })} rolled over`
                   : undefined,
               control: (place) => (
                 <MoneyInput
@@ -135,7 +136,7 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
         )}
       </AddBudgetLine>
       <p className={styles.total}>
-        <span>Total budgeted, with rollovers</span>
+        <span>Total budgeted</span>
         <strong>{format.money(budgeted)}</strong>
       </p>
     </div>

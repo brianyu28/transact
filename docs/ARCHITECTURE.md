@@ -336,6 +336,12 @@ decides the rollover:
 The rollover is stored on the period line, so later edits to old transactions don't silently
 change a period that was already set up.
 
+Once a period exists, the UI shows only the effective budget (`base + rollover`) as "Budgeted"
+everywhere, and plans compare against it. Editing that amount keeps the rollover and sets
+`base = budgeted − rollover`, so `base` may go negative. The split stays visible only in the
+create-period dialog and the period editor, where the rollover can also be edited directly
+(which changes the total).
+
 ### 11.3 Custom budgets
 
 A custom budget is a **tag-based** budget, typically for a trip, a project or an event:

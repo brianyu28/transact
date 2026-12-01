@@ -8,11 +8,11 @@ import { usePlanStatusText } from './usePlanStatusText';
 import styles from './PlanBadge.module.scss';
 
 /** A read-only plan indicator for a budget line: red when the budget falls short. */
-export function PlanBadge({ line }: { line: Pick<LineView, 'base' | 'plan'> }) {
+export function PlanBadge({ line }: { line: Pick<LineView, 'budgeted' | 'plan'> }) {
   const format = useFormat();
   const statusText = usePlanStatusText();
   if (!line.plan?.length) return null;
-  const summary = summarizePlan(line.base, line.plan);
+  const summary = summarizePlan(line.budgeted, line.plan);
   return (
     <Tooltip
       label={

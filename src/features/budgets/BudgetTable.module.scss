@@ -6,7 +6,7 @@
 
 .row {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 150px 110px 120px minmax(120px, 220px);
+  grid-template-columns: minmax(120px, 1fr) 120px 110px 120px minmax(120px, 220px);
   align-items: center;
   gap: $space-3;
   min-height: var(--tx-row-height);
@@ -113,11 +113,6 @@
   }
 }
 
-.rollover {
-  font-size: $font-xs;
-  color: var(--tx-positive);
-}
-
 .negative {
   color: var(--tx-negative);
 }
@@ -153,8 +148,7 @@
 .compact .row {
   min-height: 28px;
 
-  // Home: the same columns as desktop, just tighter, so it fits beside the sidebar rail
-  // (no rollover detail here, so the budgeted column can be narrow).
+  // Home: the same columns as desktop, just tighter, so it fits beside the sidebar rail.
   @include tablet {
     grid-template-columns: minmax(90px, 1fr) 104px 84px 92px minmax(64px, 160px);
     gap: $space-2;

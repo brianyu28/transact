@@ -6,7 +6,7 @@
   justify-content: space-between;
   gap: $space-3;
   flex: none;
-  height: 32px;
+  height: $status-bar-height;
   padding: 0 $space-3;
   overflow: hidden;
   border-top: 1px solid var(--tx-border);

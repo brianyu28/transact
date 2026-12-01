@@ -16,7 +16,7 @@ interface BudgetTableProps {
   view: BudgetView;
   /** Allow editing budgeted amounts (only for created periods). */
   editable?: boolean;
-  /** Compact: hides the rollover detail (Home screen). */
+  /** Compact: hides notes and plans (Home screen). */
   compact?: boolean;
 }
 
@@ -145,23 +145,17 @@ function LineRow({
               size="xs"
               variant="unstyled"
               aria-label={`Budget for ${line.label}`}
-              value={line.base}
-              onCommit={(base) => {
+              value={line.budgeted}
+              onCommit={(budgeted) => {
+                // Rollover is shown folded into the total; editing the total adjusts the base.
                 tryRun('setPeriodLine', {
                   periodId,
                   templateLineId: line.lineId,
-                  changes: { base },
+                  changes: { base: budgeted - line.rollover },
                 });
               }}
               className={styles.inlineInput}
             />
-            {line.rollover !== 0 && !compact && (
-              <Tooltip label="Rolled over from the previous period">
-                <span className={clsx(styles.rollover, line.rollover < 0 && styles.negative)}>
-                  {format.money(line.rollover, { sign: 'always' })}
-                </span>
-              </Tooltip>
-            )}
           </span>
         ) : (
           format.money(line.budgeted)

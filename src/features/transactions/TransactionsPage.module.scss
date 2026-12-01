@@ -25,7 +25,8 @@
 .fab {
   position: fixed;
   right: calc(#{$space-4} + var(--tx-safe-right));
-  bottom: calc(#{$bottom-nav-height} + var(--tx-safe-bottom) + #{$space-4});
+  // Clear the register's status bar so its Net total stays visible.
+  bottom: calc(#{$bottom-nav-height} + #{$status-bar-height} + var(--tx-safe-bottom) + #{$space-3});
   z-index: 10;
   box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
 }
