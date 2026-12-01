@@ -92,12 +92,15 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-// Keep dialogs clear of the safe areas (Mantine's own offsets only cover the viewport edge).
+// Dialogs render in a portal outside AppLayout, so they keep clear of the safe areas
+// themselves: a floating dialog widens its margins by them, and a full-screen sheet still
+// fills the screen but insets its content. (Mantine's full-screen offsets are a unitless
+// 0, which can't be added to a length in calc(), so don't build on them.)
 .mantine-Modal-inner {
-  padding-top: calc(var(--modal-inner-y-offset, var(--modal-y-offset)) + var(--tx-safe-top));
-  padding-bottom: calc(var(--modal-inner-y-offset, var(--modal-y-offset)) + var(--tx-safe-bottom));
-  padding-left: calc(var(--modal-inner-x-offset, var(--modal-x-offset)) + var(--tx-safe-left));
-  padding-right: calc(var(--modal-inner-x-offset, var(--modal-x-offset)) + var(--tx-safe-right));
+  padding: calc(var(--modal-y-offset) + var(--tx-safe-top))
+    calc(var(--modal-x-offset) + var(--tx-safe-right))
+    calc(var(--modal-y-offset) + var(--tx-safe-bottom))
+    calc(var(--modal-x-offset) + var(--tx-safe-left));
 }
 
 .mantine-Modal-content {
@@ -105,4 +108,20 @@ body {
     --modal-content-max-height,
     calc(100dvh - var(--modal-y-offset) * 2 - var(--tx-safe-top) - var(--tx-safe-bottom))
   );
+}
+
+.mantine-Modal-root[data-full-screen] {
+  .mantine-Modal-inner {
+    padding: 0;
+  }
+
+  .mantine-Modal-content {
+    padding: 0 var(--tx-safe-right) var(--tx-safe-bottom) var(--tx-safe-left);
+  }
+
+  // The sticky header takes the top inset, so its background covers the status bar
+  // while the body scrolls beneath it.
+  .mantine-Modal-header {
+    padding-top: calc(var(--mb-padding, var(--mantine-spacing-md)) + var(--tx-safe-top));
+  }
 }
