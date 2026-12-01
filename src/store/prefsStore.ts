@@ -29,7 +29,7 @@ export const DEFAULT_PREFS: DevicePrefs = {
   density: 'compact',
   dateFormat: 'medium',
   sidebarCollapsed: false,
-  incomeIncludesExcluded: true,
+  incomeIncludesExcluded: false,
   plannerPeriod: 'month',
   keybindings: {},
 };

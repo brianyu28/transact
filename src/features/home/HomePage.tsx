@@ -1,11 +1,12 @@
 import { Alert, Anchor, Button } from '@mantine/core';
 import { IconCalendarPlus } from '@tabler/icons-react';
 import { clsx } from 'clsx';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { StatTile } from '@/components/StatTile/StatTile';
 import { periodElapsed, periodKeyFor } from '@/domain/budgets/periods';
 import type { BudgetView } from '@/domain/budgets/views';
+import { incomeVsSpending } from '@/domain/reports/reports';
 import type { BudgetTier } from '@/domain/schema/types';
 import { BudgetBar } from '@/features/budgets/BudgetBar';
 import { BudgetTable } from '@/features/budgets/BudgetTable';
@@ -13,7 +14,7 @@ import { CreatePeriodDialog } from '@/features/budgets/CreatePeriodDialog';
 import { useBudgetView, useCustomBudgetViews } from '@/features/budgets/useBudgetData';
 import { registerActions } from '@/features/transactions/registerStore';
 import { useFormat } from '@/hooks/useFormat';
-import { dateParts, daysInMonth, today } from '@/lib/date';
+import { dateParts, daysInMonth, endOfMonth, startOfMonth, today } from '@/lib/date';
 import { pluralize } from '@/lib/format';
 import { useDocStore } from '@/store/docStore';
 import styles from './HomePage.module.scss';
@@ -31,10 +32,24 @@ export function HomePage() {
   const format = useFormat();
   const [creating, setCreating] = useState<BudgetTier | null>(null);
   const [, navigate] = useLocation();
+  // Same totals as the income vs. spending report (excluded transactions not counted).
+  const index = useDocStore((s) => s.index);
+  const indexVersion = useDocStore((s) => s.indexVersion);
+  const categories = useDocStore((s) => s.doc?.categories);
+  const transactions = useDocStore((s) => s.doc?.transactions);
+  const totals = useMemo(
+    () =>
+      index && categories && transactions
+        ? incomeVsSpending({ categories, transactions }, index, [
+            { from: startOfMonth(now), to: endOfMonth(now) },
+          ])[0]
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- indexVersion tracks in-place index changes.
+    [index, indexVersion, categories, transactions, now],
+  );
   if (!month || !year) return null;
 
   const { day, year: y, month: m } = dateParts(now);
-  const spentThisMonth = month.totals.spent + month.unbudgeted;
   // Active: not archived and, if it has a date range, today falls within it.
   const activeCustom = custom.filter((c) => {
     if (c.budget.archived) return false;
@@ -96,8 +111,8 @@ export function HomePage() {
             positive: month.totals.remaining >= 0,
           }}
         />
-        <StatTile label="Spent this month" value={format.money(spentThisMonth)} />
-        <StatTile label="Income this month" value={format.money(month.income)} />
+        <StatTile label="Spent this month" value={format.money(totals?.spending ?? 0)} />
+        <StatTile label="Income this month" value={format.money(totals?.income ?? 0)} />
         {month.uncategorizedCount > 0 && (
           <button type="button" className={styles.tileButton} onClick={showUncategorized}>
             <StatTile
