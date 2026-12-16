@@ -37,7 +37,11 @@ export function CategoryMultiSelect({
       hidePickedOptions
       selectFirstOptionOnChange
       filter={wordFilter}
-      maxDropdownHeight={280}
+      // At most 280px, less when the on-screen keyboard leaves less room (the theme's Popover
+      // publishes the room; 10px is the dropdown's padding and border).
+      scrollAreaProps={{
+        mah: 'min(280px, calc(var(--tx-popover-available-height, 290px) - 10px))',
+      }}
       {...props}
       // Mantine keeps the placeholder in the search field after picks; show it only when empty.
       placeholder={value.length ? undefined : placeholder}

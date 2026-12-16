@@ -50,7 +50,8 @@ export function reconcileCandidates(
     if (key.slice(0, 10) < from) older.add(key);
   for (const key of index.unreconciled.get(statement.accountId) ?? [])
     if (key.slice(0, 10) < from) older.add(key);
-  for (const key of older) {
+  // Sets keep insertion order, which changes as items are toggled; sort for a stable list.
+  for (const key of [...older].sort()) {
     const t = getTransaction(doc, idFromKey(key));
     if (t && (t.statementId === undefined || t.statementId === statement.id))
       push(t, key.slice(0, 10));
@@ -74,9 +75,7 @@ export function reconcileCandidates(
     if (t.statementId !== undefined && t.statementId !== statement.id) continue;
     push(t, date);
   }
-  out.sort((a, b) =>
-    a.transaction.date < b.transaction.date ? -1 : a.transaction.date > b.transaction.date ? 1 : 0,
-  );
+  // Already in sort-key order: older keys all precede `from`, window keys come sorted.
   return out;
 }
 

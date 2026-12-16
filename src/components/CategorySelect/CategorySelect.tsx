@@ -49,7 +49,11 @@ export function CategorySelect({ value, onChange, transfersFrom, ...props }: Cat
       filter={wordFilter}
       placeholder="Uncategorized"
       nothingFoundMessage="No match"
-      maxDropdownHeight={320}
+      // At most 320px, less when the on-screen keyboard leaves less room (the theme's Popover
+      // publishes the room; 10px is the dropdown's padding and border).
+      scrollAreaProps={{
+        mah: 'min(320px, calc(var(--tx-popover-available-height, 330px) - 10px))',
+      }}
       comboboxProps={{ width: 280, position: 'bottom-start' }}
       {...props}
       data={data}

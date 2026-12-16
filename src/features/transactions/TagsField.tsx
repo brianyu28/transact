@@ -37,6 +37,8 @@ export function TagsField({ value, options, onChange, label, compact }: TagsFiel
       position="bottom-start"
       width={260}
       trapFocus
+      // Stay shown when iOS scrolls the editor to clear the on-screen keyboard.
+      hideDetached={false}
       shadow="md"
     >
       <Popover.Target>
