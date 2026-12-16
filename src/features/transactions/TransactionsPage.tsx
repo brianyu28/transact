@@ -9,6 +9,7 @@ import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
 import { docStore, useDocStore } from '@/store/docStore';
 import { bulkActions } from './bulkActions';
 import { FilterBar } from './FilterBar';
+import { ImportButton } from './import/ImportButton';
 import { EDITOR_SHEET_QUERY, PHONE_QUERY } from './media';
 import { RegisterDialogs } from './RegisterDialogs';
 import { registerActions, registerStore, useRegister } from './registerStore';
@@ -180,6 +181,11 @@ export function TransactionsPage() {
     <div className={styles.root}>
       <div className={styles.toolbar}>
         <FilterBar filter={filter} inputRef={filterRef} />
+        <ImportButton
+          className={styles.importButton}
+          defaultAccountId={filteredAccount}
+          disabled={noAccounts}
+        />
         <Button
           className={styles.newButton}
           leftSection={<IconPlus size={14} />}

@@ -1,0 +1,67 @@
+@use '@/styles/tokens' as *;
+
+.root {
+  display: flex;
+  align-items: center;
+  gap: $space-3;
+  padding: $space-1 0;
+  border-bottom: 1px solid var(--tx-border);
+
+  @include phone {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.lines {
+  flex: 1;
+  min-width: 0;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: 56px 120px 84px minmax(0, 1fr) 90px;
+  align-items: baseline;
+  gap: $space-2;
+  min-height: 22px;
+
+  @include phone {
+    grid-template-columns: 90px 72px minmax(0, 1fr) 84px;
+
+    .label {
+      display: none;
+    }
+  }
+}
+
+.label {
+  font-size: $font-xs;
+  color: var(--tx-text-faint);
+}
+
+.account,
+.payee {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.date {
+  @include tabular;
+}
+
+.amount {
+  text-align: right;
+
+  @include tabular;
+}
+
+.choice {
+  flex: none;
+}
+
+.hint {
+  flex: none;
+  font-size: $font-sm;
+  color: var(--tx-text-faint);
+}

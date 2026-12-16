@@ -1,0 +1,136 @@
+@use '@/styles/tokens' as *;
+
+.root {
+  font-size: $font-md;
+}
+
+.settings {
+  display: grid;
+  grid-template-columns: minmax(0, 240px) minmax(0, 170px) auto;
+  align-items: end;
+  gap: $space-3;
+
+  @include phone {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.headerToggle {
+  padding-bottom: 6px;
+
+  @include phone {
+    grid-column: 1 / -1;
+  }
+}
+
+.heading {
+  margin: $space-4 0 $space-1;
+  font-size: $font-sm;
+  font-weight: 600;
+  color: var(--tx-text-dim);
+}
+
+.columns {
+  border-top: 1px solid var(--tx-border);
+}
+
+.column {
+  display: grid;
+  grid-template-columns: minmax(100px, 180px) 170px minmax(0, 1fr);
+  align-items: center;
+  gap: $space-3;
+  min-height: 32px;
+  border-bottom: 1px solid var(--tx-border);
+
+  @include phone {
+    grid-template-columns: minmax(0, 1fr) 150px;
+    padding: $space-1 0;
+  }
+}
+
+.columnName {
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.samples {
+  overflow: hidden;
+  color: var(--tx-text-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  @include phone {
+    grid-column: 1 / -1;
+  }
+}
+
+.previewHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.hint {
+  margin: 0 0 $space-1;
+  font-size: $font-sm;
+  color: var(--tx-text-faint);
+}
+
+.preview {
+  border-top: 1px solid var(--tx-border);
+}
+
+.previewRow {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr) 80px 100px;
+  align-items: center;
+  gap: $space-3;
+  min-height: $row-height;
+  border-bottom: 1px solid var(--tx-border);
+
+  @include phone {
+    grid-template-columns: 72px minmax(0, 1fr) 90px;
+
+    .direction {
+      display: none;
+    }
+  }
+}
+
+.payee {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dim {
+  color: var(--tx-text-faint);
+}
+
+.direction {
+  font-size: $font-xs;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.amount {
+  text-align: right;
+
+  @include tabular;
+}
+
+.in {
+  color: var(--tx-positive);
+}
+
+.out {
+  color: var(--tx-negative);
+}
+
+.problems {
+  font-size: $font-sm;
+  color: var(--tx-warning);
+}

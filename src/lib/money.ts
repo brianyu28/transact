@@ -68,6 +68,15 @@ export function centsToInput(cents: Cents): string {
   return `${negative ? '-' : ''}${whole}.${frac}`;
 }
 
+/** Flips the sign of amount text as typed ("12" ↔ "-12"), leaving the rest of it alone. */
+export function toggleSignInput(input: string): string {
+  const s = input.trimStart();
+  if (s.startsWith('-')) return s.slice(1);
+  if (s.startsWith('+')) return `-${s.slice(1)}`;
+  if (s.startsWith('(') && s.endsWith(')')) return s.slice(1, -1);
+  return `-${s}`;
+}
+
 const MONEY_RE = /^([+-])?\$?(\d*)(?:\.(\d*))?$/;
 
 /**

@@ -298,6 +298,24 @@ describe('budgets end to end', () => {
     ]);
   });
 
+  it('lists new custom budgets first, after reordering too', () => {
+    const create = (name: string) =>
+      d()('createCustomBudget', {
+        name,
+        tagNames: [name],
+        mode: 'any',
+        dateRange: null,
+        lines: [],
+      });
+    const a = create('a');
+    const b = create('b');
+    d()('reorderCustomBudgets', { ids: [a, b] });
+    create('c');
+    const names = () =>
+      customBudgetViews(doc(), s().index!, '2026-03-15').map((v) => v.budget.name);
+    expect(names()).toEqual(['c', 'a', 'b']);
+  });
+
   it('refuses duplicate periods and a second Everything Else line', () => {
     const ee = d()('createTemplateLine', {
       cadence: 'monthly',

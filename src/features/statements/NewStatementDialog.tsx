@@ -2,12 +2,13 @@ import { Button, Group, Modal, Select, Text, TextInput } from '@mantine/core';
 import { useState } from 'react';
 import { useLocation } from 'wouter';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
+import { SignToggle } from '@/components/SignToggle/SignToggle';
 import { isLiability } from '@/domain/aggregates/balances';
 import { sortedAccounts } from '@/domain/aggregates/lookups';
 import type { Id } from '@/domain/schema/types';
 import { nextStatementDefaults } from '@/domain/statements/reconcile';
 import { addMonths, endOfMonth, isISODate, startOfMonth, today } from '@/lib/date';
-import { parseMoney } from '@/lib/money';
+import { parseMoney, toggleSignInput } from '@/lib/money';
 import { tryDispatch } from '@/store/actions';
 import { docStore, useDocStore } from '@/store/docStore';
 
@@ -51,8 +52,8 @@ function NewStatementForm({
   const accounts = useDocStore((s) => s.doc?.accounts);
   const [, navigate] = useLocation();
   const list = accounts ? sortedAccounts({ accounts }).filter((a) => !a.closed) : [];
-  const initialAccount =
-    defaultAccountId ?? list.find((a) => a.type === 'credit')?.id ?? list[0]?.id ?? null;
+  // Only the account the list is filtered to; otherwise empty so it can be typed straight away.
+  const initialAccount = defaultAccountId;
   const [accountId, setAccountId] = useState<Id | null>(initialAccount);
   const [start, setStart] = useState(() => defaultsFor(initialAccount).startDate);
   const [end, setEnd] = useState(() => endOfMonth(defaultsFor(initialAccount).startDate));
@@ -101,6 +102,8 @@ function NewStatementForm({
         onChange={chooseAccount}
         allowDeselect={false}
         searchable
+        // Typing then Enter picks the best match.
+        selectFirstOptionOnChange
         mb="sm"
       />
       <Group grow mb="sm">
@@ -129,6 +132,7 @@ function NewStatementForm({
           }
           value={opening}
           onCommit={setOpening}
+          signToggle
         />
         <TextInput
           data-autofocus
@@ -138,6 +142,15 @@ function NewStatementForm({
           }
           inputMode="decimal"
           placeholder="0.00"
+          leftSection={
+            liability ? undefined : (
+              <SignToggle
+                onToggle={() => {
+                  setClosing(toggleSignInput(closing));
+                }}
+              />
+            )
+          }
           value={closing}
           error={closing !== '' && closingCents === null ? 'Enter an amount' : undefined}
           onChange={(e) => {
@@ -147,7 +160,7 @@ function NewStatementForm({
       </Group>
       {liability && (
         <Text size="xs" c="dimmed" mb="sm">
-          Card and loan balances are stored as negative numbers (money owed).
+          Enter the amount owed as printed; it is stored as a negative balance.
         </Text>
       )}
       <Group justify="flex-end" gap="xs">

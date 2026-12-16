@@ -60,34 +60,78 @@ function createPeer(
   Reflect.deleteProperty(t, 'categoryId');
 }
 
+function insertTransaction(draft: Draft<DocModel>, input: NewTransaction, ctx: CommandContext): Id {
+  validateRefs(draft, input);
+  const t: Transaction = {
+    id: ctx.newId('transaction'),
+    accountId: input.accountId,
+    date: input.date,
+    payee: input.payee.trim(),
+    amount: input.amount,
+    createdAt: ctx.now,
+    updatedAt: ctx.now,
+  };
+  applyChanges(t, {
+    categoryId: input.categoryId,
+    tags: input.tags,
+    note: input.note?.trim() || undefined,
+  });
+  putTransaction(draft, t);
+  if (input.transferAccountId !== undefined) {
+    createPeer(
+      draft,
+      required(getTransaction(draft, t.id), 'Transaction'),
+      input.transferAccountId,
+      ctx,
+    );
+  }
+  return t.id;
+}
+
 export const createTransaction = defineCommand<NewTransaction, Id>({
   label: 'Add transaction',
   run(draft, input, ctx) {
-    validateRefs(draft, input);
-    const t: Transaction = {
-      id: ctx.newId('transaction'),
-      accountId: input.accountId,
-      date: input.date,
-      payee: input.payee.trim(),
-      amount: input.amount,
-      createdAt: ctx.now,
-      updatedAt: ctx.now,
-    };
-    applyChanges(t, {
-      categoryId: input.categoryId,
-      tags: input.tags,
-      note: input.note?.trim() || undefined,
-    });
-    putTransaction(draft, t);
-    if (input.transferAccountId !== undefined) {
-      createPeer(
-        draft,
-        required(getTransaction(draft, t.id), 'Transaction'),
-        input.transferAccountId,
-        ctx,
-      );
+    return insertTransaction(draft, input, ctx);
+  },
+});
+
+/**
+ * Adds many transactions (a CSV import) as one undoable step. `transfers` pairs rows (by
+ * position) that are the two sides of one transfer: they're linked to each other rather than
+ * each getting a new counterpart. Returns the ids, in row order.
+ */
+export const importTransactions = defineCommand<
+  { rows: readonly NewTransaction[]; transfers?: readonly (readonly [number, number])[] },
+  Id[]
+>({
+  label: 'Import transactions',
+  run(draft, { rows, transfers = [] }, ctx) {
+    if (rows.length === 0) throw new CommandError('There are no transactions to import.');
+    const used = new Set<number>();
+    for (const [a, b] of transfers) {
+      const ra = rows[a];
+      const rb = rows[b];
+      if (!ra || !rb || a === b || used.has(a) || used.has(b))
+        throw new CommandError('Transfer pairs must name two different rows, once each.');
+      if (ra.transferAccountId !== undefined || rb.transferAccountId !== undefined)
+        throw new CommandError('Paired transfer rows can’t also name a transfer account.');
+      if (ra.accountId === rb.accountId)
+        throw new CommandError('A transfer needs two different accounts.');
+      if (ra.amount !== -rb.amount)
+        throw new CommandError('Transfer sides must have opposite amounts.');
+      used.add(a);
+      used.add(b);
     }
-    return t.id;
+    const ids = rows.map((row) => insertTransaction(draft, row, ctx));
+    for (const [a, b] of transfers) {
+      const ta = required(getTransaction(draft, ids[a] as Id), 'Transaction');
+      const tb = required(getTransaction(draft, ids[b] as Id), 'Transaction');
+      ta.transfer = { peerId: tb.id };
+      tb.transfer = { peerId: ta.id };
+      Reflect.deleteProperty(ta, 'categoryId');
+      Reflect.deleteProperty(tb, 'categoryId');
+    }
+    return ids;
   },
 });
 

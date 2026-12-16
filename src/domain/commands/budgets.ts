@@ -338,8 +338,8 @@ function buildCustom(
 export const createCustomBudget = defineCommand<CustomBudgetInput, Id>({
   label: 'Add custom budget',
   run(draft, input, ctx) {
-    const priority =
-      Math.max(-1, ...Object.values(draft.budgets.custom).map((b) => b.priority)) + 1;
+    // New budgets go first: above every existing one in the list and in claiming spending.
+    const priority = Math.min(1, ...Object.values(draft.budgets.custom).map((b) => b.priority)) - 1;
     const budget: CustomBudget = {
       id: ctx.newId('customBudget'),
       priority,

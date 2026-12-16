@@ -4,7 +4,8 @@ import { balanceAtStart, getLedger, isLiability } from '@/domain/aggregates/bala
 import type { Account } from '@/domain/schema/types';
 import { useFormat } from '@/hooks/useFormat';
 import { isISODate, today } from '@/lib/date';
-import { parseMoney } from '@/lib/money';
+import { SignToggle } from '@/components/SignToggle/SignToggle';
+import { parseMoney, toggleSignInput } from '@/lib/money';
 import { tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
 import { INVESTMENT_TYPES } from './accountGroups';
@@ -78,6 +79,16 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
         label={liability ? 'Amount owed' : 'Balance'}
         inputMode="decimal"
         placeholder="0.00"
+        // Amounts owed ignore the sign, so only other balances get the ± button.
+        leftSection={
+          liability ? undefined : (
+            <SignToggle
+              onToggle={() => {
+                setAmount(toggleSignInput(amount));
+              }}
+            />
+          )
+        }
         value={amount}
         onChange={(e) => {
           setAmount(e.currentTarget.value);

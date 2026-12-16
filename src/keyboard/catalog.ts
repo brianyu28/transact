@@ -61,6 +61,7 @@ export const COMMANDS = [
   // Transactions
   { id: 'txn.new', title: 'New transaction', group: 'Transactions', keys: ['n'] },
   { id: 'txn.filter', title: 'Filter transactions', group: 'Transactions', keys: ['/'] },
+  { id: 'txn.import', title: 'Import CSV…', group: 'Transactions', keys: [] },
   { id: 'txn.next', title: 'Next transaction', group: 'Transactions', keys: ['j', 'arrowdown'] },
   { id: 'txn.prev', title: 'Previous transaction', group: 'Transactions', keys: ['k', 'arrowup'] },
   { id: 'txn.select', title: 'Select / deselect', group: 'Transactions', keys: ['x'] },

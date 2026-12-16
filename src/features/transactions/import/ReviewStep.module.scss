@@ -1,0 +1,137 @@
+@use '@/styles/tokens' as *;
+
+.root {
+  font-size: $font-md;
+}
+
+.summary {
+  margin: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.heading {
+  margin: $space-4 0 $space-1;
+  font-size: $font-sm;
+  font-weight: 600;
+  color: var(--tx-text-dim);
+}
+
+.duplicates {
+  max-height: 40vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--tx-border);
+}
+
+.note {
+  margin: 0;
+  color: var(--tx-text-dim);
+}
+
+.problems {
+  margin: 0;
+  padding-left: $space-4;
+  font-size: $font-sm;
+  color: var(--tx-warning);
+}
+
+.list {
+  max-height: 40vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--tx-border);
+  border-bottom: 1px solid var(--tx-border);
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: $space-3;
+  width: 100%;
+  height: $row-height;
+  padding: 0 $space-1;
+  border-bottom: 1px solid var(--tx-border);
+
+  > * {
+    flex: none;
+  }
+}
+
+.skipped {
+  color: var(--tx-text-faint);
+
+  .payee {
+    text-decoration: line-through;
+  }
+}
+
+.date {
+  width: 84px;
+
+  @include tabular;
+}
+
+.account {
+  width: 110px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.payee {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tag {
+  margin-left: $space-2;
+  font-size: $font-xs;
+  color: var(--tx-warning);
+}
+
+.pairTag {
+  margin-left: $space-2;
+  font-size: $font-xs;
+  color: var(--tx-accent);
+}
+
+.category {
+  width: 170px;
+  overflow: hidden;
+  color: var(--tx-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  @include phone {
+    display: none;
+  }
+}
+
+.unmatched {
+  color: var(--tx-warning);
+}
+
+.amount {
+  width: 96px;
+  text-align: right;
+
+  @include tabular;
+}
+
+.in {
+  color: var(--tx-positive);
+}
+
+.out {
+  color: var(--tx-negative);
+}

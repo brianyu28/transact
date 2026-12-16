@@ -89,7 +89,7 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
                   size="xs"
                   {...(place === 'row'
                     ? { variant: 'unstyled' }
-                    : { label: 'Rolled over from last time', maw: 200 })}
+                    : { label: 'Rolled over from last time', maw: 200, signToggle: true })}
                   aria-label={`Rollover for ${name}`}
                   value={line.rollover}
                   onCommit={(rollover) => {

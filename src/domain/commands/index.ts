@@ -46,6 +46,7 @@ import { createTag, deleteTag, updateTag } from './tags';
 import {
   copyTransactions,
   createTransaction,
+  importTransactions,
   deleteTransactions,
   saveTransaction,
   setSplits,
@@ -68,6 +69,7 @@ export const commands = {
   updateTag,
   deleteTag,
   createTransaction,
+  importTransactions,
   copyTransactions,
   saveTransaction,
   updateTransaction,

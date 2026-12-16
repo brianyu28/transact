@@ -150,6 +150,7 @@ function CreatePeriodForm({
                 aria-label={`Rollover for ${r.label}`}
                 value={a.rollover}
                 disabled={r.previousRemaining === null}
+                signToggle
                 onCommit={(rollover) => {
                   set(r.templateLineId, { rollover });
                 }}

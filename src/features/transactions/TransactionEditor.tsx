@@ -12,6 +12,7 @@ import {
 import { getTransaction } from '@/domain/model';
 import type { Id, Transaction } from '@/domain/schema/types';
 import { CategorySelect } from '@/components/CategorySelect/CategorySelect';
+import { SignToggle } from '@/components/SignToggle/SignToggle';
 import {
   categoryValue,
   parseCategoryValue,
@@ -19,7 +20,7 @@ import {
   type CategoryValue,
 } from '@/components/CategorySelect/categoryValue';
 import { isISODate, today } from '@/lib/date';
-import { centsToInput } from '@/lib/money';
+import { centsToInput, toggleSignInput } from '@/lib/money';
 import { tryDispatch } from '@/store/actions';
 import { docStore, useDocStore } from '@/store/docStore';
 import { resolveAmount } from './amount';
@@ -305,6 +306,16 @@ export function TransactionEditor({
         {...label('Amount')}
         placeholder="0.00"
         inputMode="decimal"
+        // The ± button is for number pads; the dense desktop row has a keyboard and no room.
+        leftSection={
+          (!compact || touch) && !isSplit ? (
+            <SignToggle
+              onToggle={() => {
+                setAmount(toggleSignInput(form.amount));
+              }}
+            />
+          ) : undefined
+        }
         // New entries start at the amount; the date usually stays as today.
         autoFocus={isNew && compact}
         value={form.amount}

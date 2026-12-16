@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { centsToInput, formatMoney, parseMoney } from './money';
+import { centsToInput, formatMoney, parseMoney, toggleSignInput } from './money';
 
 describe('parseMoney', () => {
   it.each([
@@ -54,5 +54,15 @@ describe('formatMoney', () => {
     expect(formatMoney(1200, { sign: 'always' })).toBe('+$12.00');
     expect(formatMoney(-1200, { symbol: false })).toBe('-12.00');
     expect(formatMoney(1234500, { notation: 'compact' })).toBe('$12.3K');
+  });
+});
+
+describe('toggleSignInput', () => {
+  it('flips the sign of typed text', () => {
+    expect(toggleSignInput('12.50')).toBe('-12.50');
+    expect(toggleSignInput('-12.50')).toBe('12.50');
+    expect(toggleSignInput('+3')).toBe('-3');
+    expect(toggleSignInput('(4)')).toBe('4');
+    expect(toggleSignInput('')).toBe('-');
   });
 });

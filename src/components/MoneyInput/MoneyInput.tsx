@@ -2,17 +2,20 @@ import { TextInput, type TextInputProps } from '@mantine/core';
 import { clsx } from 'clsx';
 import { useState } from 'react';
 import { useFormat } from '@/hooks/useFormat';
-import { centsToInput, parseMoney, type Cents } from '@/lib/money';
+import { centsToInput, parseMoney, toggleSignInput, type Cents } from '@/lib/money';
+import { SignToggle } from '../SignToggle/SignToggle';
 import styles from './MoneyInput.module.scss';
 
 interface MoneyInputProps extends Omit<TextInputProps, 'value' | 'onChange' | 'defaultValue'> {
   value: Cents;
   /** Called with the parsed amount when the field is committed (blur or Enter). */
   onCommit: (cents: Cents) => void;
+  /** Shows a ± button (phone number pads have no minus key). */
+  signToggle?: boolean;
 }
 
 /** Money field that edits as text and commits integer cents on blur/Enter (invalid input reverts). */
-export function MoneyInput({ value, onCommit, className, ...props }: MoneyInputProps) {
+export function MoneyInput({ value, onCommit, signToggle, className, ...props }: MoneyInputProps) {
   const format = useFormat();
   const [text, setText] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
@@ -30,6 +33,18 @@ export function MoneyInput({ value, onCommit, className, ...props }: MoneyInputP
       className={clsx(className)}
       classNames={{ input: styles.input }}
       inputMode="decimal"
+      leftSection={
+        signToggle ? (
+          <SignToggle
+            onToggle={() => {
+              if (focused) setText(toggleSignInput(shown));
+              else if (value !== 0) onCommit(-value);
+            }}
+          />
+        ) : (
+          props.leftSection
+        )
+      }
       value={shown}
       onChange={(e) => {
         setText(e.currentTarget.value);
