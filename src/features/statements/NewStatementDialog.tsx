@@ -1,13 +1,23 @@
 import { Button, Group, Modal, Select, Text, TextInput } from '@mantine/core';
 import { useState } from 'react';
 import { useLocation } from 'wouter';
+import { focusInvalidField } from '@/components/focusInvalidField';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
 import { SignToggle } from '@/components/SignToggle/SignToggle';
-import { isLiability } from '@/domain/aggregates/balances';
+import { balanceAtStart, getLedger, isLiability } from '@/domain/aggregates/balances';
 import { sortedAccounts } from '@/domain/aggregates/lookups';
-import type { Id } from '@/domain/schema/types';
+import type { Cents, Id } from '@/domain/schema/types';
 import { nextStatementDefaults } from '@/domain/statements/reconcile';
-import { addMonths, endOfMonth, isISODate, startOfMonth, today } from '@/lib/date';
+import { useFormat } from '@/hooks/useFormat';
+import {
+  addDays,
+  addMonths,
+  endOfMonth,
+  parseTypedDate,
+  startOfMonth,
+  today,
+  type ISODate,
+} from '@/lib/date';
 import { parseMoney, toggleSignInput } from '@/lib/money';
 import { tryDispatch } from '@/store/actions';
 import { docStore, useDocStore } from '@/store/docStore';
@@ -26,20 +36,28 @@ export function NewStatementDialog({ opened, defaultAccountId, onClose }: NewSta
   );
 }
 
-function defaultsFor(accountId: Id | null): {
-  startDate: string;
-  openingBalance: number;
-  fromPrevious: boolean;
-} {
+function defaultStart(accountId: Id | null): ISODate {
   const { doc, index } = docStore.getState();
   const fallbackStart = startOfMonth(addMonths(today(), -1));
-  if (!doc || !index || !accountId)
-    return { startDate: fallbackStart, openingBalance: 0, fromPrevious: false };
-  const hasPrevious = Object.values(doc.statements).some((s) => s.accountId === accountId);
-  return {
-    ...nextStatementDefaults(doc, index, accountId, fallbackStart),
-    fromPrevious: hasPrevious,
-  };
+  if (!doc || !index || !accountId) return fallbackStart;
+  return nextStatementDefaults(doc, index, accountId, fallbackStart).startDate;
+}
+
+/**
+ * The balance a statement starting on `start` opens with: the previous statement's closing
+ * balance if it ended just before, otherwise the one calculated from transactions.
+ */
+function openingOn(
+  accountId: Id | null,
+  start: ISODate | null,
+): { balance: Cents; fromPrevious: boolean } {
+  const { doc, index } = docStore.getState();
+  if (!doc || !index || !accountId || !start) return { balance: 0, fromPrevious: false };
+  const previous = Object.values(doc.statements).find(
+    (s) => s.accountId === accountId && s.endDate <= start && addDays(s.endDate, 1) >= start,
+  );
+  if (previous) return { balance: previous.closingBalance, fromPrevious: true };
+  return { balance: balanceAtStart(getLedger(doc, index, accountId), start), fromPrevious: false };
 }
 
 function NewStatementForm({
@@ -49,38 +67,44 @@ function NewStatementForm({
   defaultAccountId: Id | null;
   onClose: () => void;
 }) {
+  const format = useFormat();
   const accounts = useDocStore((s) => s.doc?.accounts);
   const [, navigate] = useLocation();
   const list = accounts ? sortedAccounts({ accounts }).filter((a) => !a.closed) : [];
   // Only the account the list is filtered to; otherwise empty so it can be typed straight away.
   const initialAccount = defaultAccountId;
   const [accountId, setAccountId] = useState<Id | null>(initialAccount);
-  const [start, setStart] = useState(() => defaultsFor(initialAccount).startDate);
-  const [end, setEnd] = useState(() => endOfMonth(defaultsFor(initialAccount).startDate));
-  const [opening, setOpening] = useState(() => defaultsFor(initialAccount).openingBalance);
-  const [fromPrevious, setFromPrevious] = useState(() => defaultsFor(initialAccount).fromPrevious);
+  const [start, setStart] = useState<string>(() => defaultStart(initialAccount));
+  const [end, setEnd] = useState<string>(() => endOfMonth(defaultStart(initialAccount)));
+  /** Follows the account and start date until it's edited. */
+  const [editedOpening, setEditedOpening] = useState<Cents | null>(null);
   const [closing, setClosing] = useState('');
   const account = accountId ? accounts?.[accountId] : undefined;
   const liability = account ? isLiability(account) : false;
-  const closingCents = parseMoney(closing);
+  const closingCents = parseMoney(closing, format.locale);
+  const startDate = parseTypedDate(start);
+  const endDate = parseTypedDate(end);
+  const suggested = openingOn(accountId, startDate);
+  const opening = editedOpening ?? suggested.balance;
+  // Amounts owed are stored as negative balances, so an overpaid card's is positive.
+  const closingBalance = closingCents === null ? null : liability ? 0 - closingCents : closingCents;
 
   const chooseAccount = (id: Id | null) => {
     setAccountId(id);
-    const d = defaultsFor(id);
-    setStart(d.startDate);
-    setEnd(endOfMonth(d.startDate));
-    setOpening(d.openingBalance);
-    setFromPrevious(d.fromPrevious);
+    const newStart = defaultStart(id);
+    setStart(newStart);
+    setEnd(endOfMonth(newStart));
+    setEditedOpening(null);
   };
 
   const create = () => {
-    if (!accountId || closingCents === null || !isISODate(start) || !isISODate(end)) return;
+    if (!accountId || closingBalance === null || !startDate || !endDate) return;
     const id = tryDispatch('createStatement', {
       accountId,
-      startDate: start,
-      endDate: end,
+      startDate,
+      endDate,
       openingBalance: opening,
-      closingBalance: liability ? -Math.abs(closingCents) : closingCents,
+      closingBalance,
     });
     if (id) {
       onClose();
@@ -92,7 +116,7 @@ function NewStatementForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        create();
+        if (!focusInvalidField(e.currentTarget)) create();
       }}
     >
       <Select
@@ -128,10 +152,14 @@ function NewStatementForm({
         <MoneyInput
           label="Opening balance"
           description={
-            fromPrevious ? 'From the previous statement' : 'Calculated from your transactions'
+            editedOpening !== null
+              ? 'Balance at the start of the period'
+              : suggested.fromPrevious
+                ? 'From the previous statement'
+                : 'Calculated from your transactions'
           }
           value={opening}
-          onCommit={setOpening}
+          onCommit={setEditedOpening}
           signToggle
         />
         <TextInput
@@ -143,13 +171,11 @@ function NewStatementForm({
           inputMode="decimal"
           placeholder="0.00"
           leftSection={
-            liability ? undefined : (
-              <SignToggle
-                onToggle={() => {
-                  setClosing(toggleSignInput(closing));
-                }}
-              />
-            )
+            <SignToggle
+              onToggle={() => {
+                setClosing(toggleSignInput(closing));
+              }}
+            />
           }
           value={closing}
           error={closing !== '' && closingCents === null ? 'Enter an amount' : undefined}
@@ -160,14 +186,19 @@ function NewStatementForm({
       </Group>
       {liability && (
         <Text size="xs" c="dimmed" mb="sm">
-          Enter the amount owed as printed; it is stored as a negative balance.
+          {closingBalance !== null && closingBalance > 0
+            ? `Overpaid: the statement ends with a ${format.money(closingBalance)} credit.`
+            : 'Enter the amount owed as printed; use a minus sign only if it’s overpaid.'}
         </Text>
       )}
       <Group justify="flex-end" gap="xs">
         <Button variant="default" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={!accountId || closingCents === null}>
+        <Button
+          type="submit"
+          disabled={!accountId || closingCents === null || !startDate || !endDate}
+        >
           Start reconciling
         </Button>
       </Group>

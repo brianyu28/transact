@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { DocIndex } from '@/domain/aggregates/docIndex';
 import { generateDemoDocument } from '@/domain/demo/generate';
 import { getTransaction, iterateTransactions } from '@/domain/model';
 import { createEmptyDocument } from '@/domain/schema/defaults';
 import { CommandError } from '@/domain/commands';
+import { indexContents } from '@/test/indexContents';
 import { createDocStore, selectIsDirty } from './docStore';
 
 let store: ReturnType<typeof createDocStore>;
@@ -98,6 +100,41 @@ describe('docStore', () => {
     const t = getTransaction(store.getState().doc!, txnId);
     expect(t && 'reconciled' in t).toBe(false);
     expect(t && 'note' in t).toBe(false);
+  });
+
+  it('keeps the index equal to a rebuilt one through small and large edits and undo', () => {
+    store
+      .getState()
+      .load(generateDemoDocument({ endDate: '2026-06-30', years: 1, appVersion: 't' }));
+    const { dispatch, undo, redo } = store.getState();
+    const all = [...iterateTransactions(store.getState().doc!)];
+    const ids = all.map((t) => t.id);
+    expect(ids.length).toBeGreaterThan(700);
+    const [plain, payee] = all.filter((t) => !t.transfer && !t.splits && !t.statementId);
+    const steps = [
+      () => dispatch('updateTransactions', { ids: ids.slice(0, 700), changes: { excluded: true } }),
+      () => dispatch('updateTransactions', { ids: ids.slice(5, 9), changes: { reconciled: true } }),
+      () => {
+        dispatch('updateTransaction', { id: plain!.id, changes: { amount: -7 } });
+      },
+      () => {
+        dispatch('updateTransaction', { id: payee!.id, changes: { payee: 'Zed' } });
+      },
+      () => {
+        dispatch('deleteTransactions', { ids: ids.slice(20, 25) });
+      },
+      undo,
+      undo,
+      () =>
+        dispatch('updateTransactions', { ids: ids.slice(0, 700), changes: { categoryId: null } }),
+      undo,
+      redo,
+    ];
+    for (const step of steps) {
+      step();
+      const { doc, index } = store.getState();
+      expect(indexContents(index!)).toEqual(indexContents(DocIndex.build(doc!)));
+    }
   });
 
   it('deletes both sides of a transfer and leaves tombstones', () => {

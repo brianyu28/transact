@@ -2,6 +2,7 @@ import { Alert, Button, Loader } from '@mantine/core';
 import {
   IconAlertTriangle,
   IconBrandDropbox,
+  IconBrowserShare,
   IconFilePlus,
   IconFlask,
   IconFolderOpen,
@@ -13,6 +14,7 @@ import { dropboxState } from '@/persistence/adapters/dropbox';
 import { isFsAccessSupported } from '@/persistence/adapters/fsAccess';
 import { session, useSession } from '@/store/sessionStore';
 import { uiStore } from '@/store/uiStore';
+import { BackupList } from './BackupList';
 import styles from './WelcomeScreen.module.scss';
 
 /** Shown in place of a screen when no document is open. */
@@ -21,6 +23,7 @@ export function WelcomeScreen() {
   const loadError = useSession((s) => s.loadError);
   const recent = useSession((s) => s.recent);
   const dropbox = useStore(dropboxState, (s) => s.connected);
+  const movedToOtherTab = useSession((s) => s.movedToOtherTab);
 
   if (status === 'booting' || status === 'loading') {
     return (
@@ -51,6 +54,12 @@ export function WelcomeScreen() {
           <span className={styles.preLine}>{loadError.message}</span>
         </Alert>
       )}
+      {movedToOtherTab && (
+        <Alert className={styles.error} variant="light" icon={<IconBrowserShare size={16} />}>
+          {displayFileName(movedToOtherTab)} is now open in another tab.
+        </Alert>
+      )}
+      <BackupList />
       <div className={styles.actions}>
         {canReopen && (
           <Button

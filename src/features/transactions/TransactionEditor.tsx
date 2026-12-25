@@ -1,68 +1,41 @@
 import { ActionIcon, Autocomplete, Button, Select, TextInput, Tooltip } from '@mantine/core';
-import { IconArrowsSplit, IconCheck, IconCopy, IconX } from '@tabler/icons-react';
-import { clsx } from 'clsx';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  categoryTree,
+  IconArrowsSplit,
+  IconCheck,
+  IconCircleCheck,
+  IconCopy,
+  IconEyeOff,
+  IconTrash,
+  IconX,
+} from '@tabler/icons-react';
+import { clsx } from 'clsx';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
   payeeIndex,
   sortedAccounts,
   sortedTags,
   type PayeeInfo,
 } from '@/domain/aggregates/lookups';
-import { getTransaction } from '@/domain/model';
+import type { DocModel } from '@/domain/model';
+import { LIMITS } from '@/domain/schema/limits';
 import type { Id, Transaction } from '@/domain/schema/types';
 import { CategorySelect } from '@/components/CategorySelect/CategorySelect';
+import { parseCategoryValue } from '@/components/CategorySelect/categoryValue';
 import { SignToggle } from '@/components/SignToggle/SignToggle';
-import {
-  categoryValue,
-  parseCategoryValue,
-  transferValue,
-  type CategoryValue,
-} from '@/components/CategorySelect/categoryValue';
-import { isISODate, today } from '@/lib/date';
-import { centsToInput, toggleSignInput } from '@/lib/money';
-import { tryDispatch } from '@/store/actions';
+import { toggleSignInput } from '@/lib/money';
 import { docStore, useDocStore } from '@/store/docStore';
-import { resolveAmount } from './amount';
 import { bulkActions } from './bulkActions';
-import { registerStore } from './registerStore';
+import { editorActions } from './editorActions';
+import { registerStore, useRegister } from './registerStore';
 import { TagsField } from './TagsField';
+import {
+  changeAmount,
+  changeCategory,
+  completePayee,
+  initialForm,
+  type TransactionFormState,
+} from './transactionForm';
 import styles from './TransactionEditor.module.scss';
-
-interface FormState {
-  date: string;
-  accountId: Id | null;
-  payee: string;
-  category: CategoryValue;
-  tags: string[];
-  amount: string;
-  note: string;
-}
-
-function initialState(t: Transaction | undefined, defaultAccountId: Id | null): FormState {
-  const doc = docStore.getState().doc;
-  if (!t || !doc) {
-    return {
-      date: today(),
-      accountId: defaultAccountId,
-      payee: '',
-      category: '',
-      tags: [],
-      amount: '',
-      note: '',
-    };
-  }
-  const peer = t.transfer ? getTransaction(doc, t.transfer.peerId) : undefined;
-  return {
-    date: t.date,
-    accountId: t.accountId,
-    payee: t.payee,
-    category: peer ? transferValue(peer.accountId) : categoryValue(t.categoryId),
-    tags: (t.tags ?? []).map((id) => doc.tags[id]?.name ?? '').filter(Boolean),
-    amount: centsToInput(t.amount),
-    note: t.note ?? '',
-  };
-}
 
 interface TransactionEditorProps {
   /** Transaction to edit, or undefined for a new one. */
@@ -70,7 +43,6 @@ interface TransactionEditorProps {
   /** 'row' for the desktop grid, 'stack' for the phone sheet. */
   layout: 'row' | 'stack';
   defaultAccountId: Id | null;
-  onDone: () => void;
 }
 
 /** True if a dropdown, popover or dialog is visible (Mantine keeps closed ones mounted but hidden). */
@@ -102,31 +74,22 @@ function enterIsHandledByControl(target: HTMLElement): boolean {
   return list?.querySelector('[data-combobox-selected]') != null;
 }
 
-/** Gives an amount the sign its category implies: positive for income, negative otherwise. */
-function withSign(amount: string, income: boolean): string {
-  if (amount === '') return amount;
-  if (income) return amount.replace(/^[-+]/, '');
-  return amount.startsWith('-') ? amount : `-${amount.replace(/^\+/, '')}`;
-}
-
 export function TransactionEditor({
   transaction,
   layout,
   defaultAccountId,
-  onDone,
 }: TransactionEditorProps) {
   const accounts = useDocStore((s) => s.doc?.accounts);
-  const categories = useDocStore((s) => s.doc?.categories);
   const tagsMap = useDocStore((s) => s.doc?.tags);
   const transactions = useDocStore((s) => s.doc?.transactions);
-  const [form, setForm] = useState<FormState>(() => initialState(transaction, defaultAccountId));
-  const [error, setError] = useState<string | null>(null);
+  const draft = useRegister((s) => s.draft);
+  const error = useRegister((s) => s.editorError);
+  const initial = useMemo(
+    () => initialForm(docStore.getState().doc, transaction, defaultAccountId),
+    [transaction, defaultAccountId],
+  );
+  const form = draft ?? initial;
   const isNew = transaction === undefined;
-  /**
-   * New transactions: while true, the amount's sign follows the chosen category (income
-   * positive, expense negative). Turned off once the person types a sign themselves.
-   */
-  const [autoSign, setAutoSign] = useState(isNew);
   const isSplit = transaction?.splits !== undefined;
   const compact = layout === 'row';
   /**
@@ -135,19 +98,23 @@ export function TransactionEditor({
    */
   const [touch] = useState(() => window.matchMedia('(pointer: coarse)').matches);
 
-  // Escape closes the editor wherever focus is. If a dropdown or popover is open, that
-  // Escape closes it instead (Mantine handles it first; it's still in the DOM here).
-  const onDoneRef = useRef(onDone);
+  // Only when just opened: not when it moves out of the list because a filter was typed.
+  const [takeFocus] = useState(() => registerStore.getState().focusEditor);
   useEffect(() => {
-    onDoneRef.current = onDone;
-  });
+    registerStore.setState({ focusEditor: false });
+  }, []);
+
+  // Escape closes the editor wherever focus is, except in another field (e.g. the filter).
+  // If a dropdown or popover is open, that Escape closes it instead (Mantine handles it
+  // first; it's still in the DOM here).
+  const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!compact) return; // the phone sheet's modal handles Escape
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (isOverlayOpen()) return;
+      if (e.key !== 'Escape' || isOverlayOpen()) return;
+      if (e.target instanceof HTMLInputElement && !rootRef.current?.contains(e.target)) return;
       e.preventDefault();
-      onDoneRef.current();
+      editorActions.close();
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -155,38 +122,15 @@ export function TransactionEditor({
     };
   }, [compact]);
 
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setForm((f) => ({ ...f, [key]: value }));
-    setError(null);
+  /** Applies a change that depends on the document (categories, known payees). */
+  const change = (recipe: (doc: DocModel, form: TransactionFormState) => TransactionFormState) => {
+    const { doc } = docStore.getState();
+    const current = registerStore.getState().draft ?? initial;
+    const next = doc ? recipe(doc, current) : current;
+    if (next !== current) registerStore.setState({ draft: next, editorError: null });
   };
-
-  const isIncome = (value: CategoryValue) => {
-    const { categoryId } = parseCategoryValue(value);
-    if (categoryId === null || !categories) return false;
-    return categoryTree(categories).byId.get(categoryId)?.kind === 'income';
-  };
-
-  const setCategory = (value: CategoryValue) => {
-    const signed = autoSign && value !== '';
-    const income = isIncome(value);
-    setForm((f) => ({
-      ...f,
-      category: value,
-      amount: signed ? withSign(f.amount, income) : f.amount,
-    }));
-    setError(null);
-  };
-
-  const setAmount = (value: string) => {
-    const signChanged = /^-/.test(value) !== /^-/.test(form.amount) || value.startsWith('+');
-    if (signChanged) {
-      setAutoSign(false);
-      set('amount', value);
-      return;
-    }
-    // Typing into an empty amount after choosing a category: apply that category's sign.
-    const signed = autoSign && form.amount === '' && form.category !== '';
-    set('amount', signed ? withSign(value, isIncome(form.category)) : value);
+  const set = (patch: Partial<TransactionFormState>) => {
+    change((_, f) => ({ ...f, ...patch }));
   };
 
   const accountOptions = useMemo(
@@ -224,46 +168,7 @@ export function TransactionEditor({
     [tagsMap],
   );
 
-  /** New transactions: picking a known payee fills in its usual category. */
-  const onPayeeChosen = (payee: string) => {
-    set('payee', payee);
-    if (!isNew || form.category) return;
-    const info = payees.get(payee.toLowerCase());
-    if (info?.lastCategoryId && categories?.[info.lastCategoryId]) {
-      setCategory(categoryValue(info.lastCategoryId));
-    }
-  };
-
-  const save = () => {
-    if (!form.accountId) {
-      setError('Choose an account.');
-      return;
-    }
-    if (!isISODate(form.date)) {
-      setError('Enter a valid date.');
-      return;
-    }
-    const { categoryId, transferAccountId } = parseCategoryValue(form.category);
-    const amount = resolveAmount(form.amount);
-    if (amount === null) {
-      setError('Enter an amount.');
-      return;
-    }
-    const id = tryDispatch('saveTransaction', {
-      ...(transaction ? { id: transaction.id } : {}),
-      accountId: form.accountId,
-      date: form.date,
-      payee: form.payee,
-      amount,
-      categoryId,
-      transferAccountId,
-      tagNames: form.tags,
-      note: form.note,
-    });
-    if (id === undefined) return;
-    registerStore.setState({ activeId: id });
-    onDone();
-  };
+  const save = () => editorActions.save(form);
 
   // Runs in the capture phase: controls change their state (e.g. clear the highlighted
   // option) while handling Enter, so the check must happen before they see the key.
@@ -275,8 +180,8 @@ export function TransactionEditor({
   };
 
   const openSplit = () => {
-    if (transaction) {
-      registerStore.setState({ dialog: { kind: 'split', id: transaction.id }, editing: null });
+    if (transaction && save()) {
+      registerStore.setState({ dialog: { kind: 'split', id: transaction.id } });
     }
   };
 
@@ -296,9 +201,9 @@ export function TransactionEditor({
         classNames={{ input: clsx(compact ? styles.input : styles.stackDate) }}
         value={form.date}
         onChange={(e) => {
-          set('date', e.currentTarget.value);
+          set({ date: e.currentTarget.value });
         }}
-        autoFocus={!isNew && compact && !touch}
+        autoFocus={takeFocus && !isNew && compact && !touch}
       />
       <TextInput
         {...input}
@@ -311,17 +216,18 @@ export function TransactionEditor({
           (!compact || touch) && !isSplit ? (
             <SignToggle
               onToggle={() => {
-                setAmount(toggleSignInput(form.amount));
+                set({ amount: toggleSignInput(form.amount), autoSign: false });
               }}
             />
           ) : undefined
         }
         // New entries start at the amount; the date usually stays as today.
-        autoFocus={isNew && compact}
+        autoFocus={takeFocus && isNew && compact}
         value={form.amount}
         disabled={isSplit}
         onChange={(e) => {
-          setAmount(e.currentTarget.value);
+          const amount = e.currentTarget.value;
+          change((doc, f) => changeAmount(doc, f, amount));
         }}
         classNames={{ input: clsx(compact && [styles.input, styles.amountInput]) }}
       />
@@ -330,14 +236,18 @@ export function TransactionEditor({
         aria-label="Payee"
         {...label('Payee')}
         placeholder="Payee"
+        maxLength={LIMITS.payee}
         data={payeeOptions}
         value={form.payee}
         onChange={(v) => {
-          set('payee', v);
+          // Choosing a suggestion also reports a change, after it was already filled in.
+          if (v !== form.payee) set({ payee: v, payeePending: isNew });
         }}
-        onOptionSubmit={onPayeeChosen}
+        onOptionSubmit={(payee) => {
+          change((doc, f) => completePayee(doc, { ...f, payee, payeePending: isNew }));
+        }}
         onBlur={() => {
-          onPayeeChosen(form.payee);
+          change(completePayee);
         }}
         filter={({ options }) => options}
       />
@@ -351,7 +261,7 @@ export function TransactionEditor({
         searchable
         selectFirstOptionOnChange
         onChange={(v) => {
-          set('accountId', v);
+          set({ accountId: v });
         }}
         comboboxProps={{ width: 220, position: 'bottom-start' }}
       />
@@ -371,7 +281,7 @@ export function TransactionEditor({
           {...label('Category')}
           value={form.category}
           onChange={(v) => {
-            setCategory(v);
+            change((doc, f) => changeCategory(doc, f, v));
           }}
           transfersFrom={form.accountId}
         />
@@ -380,7 +290,7 @@ export function TransactionEditor({
         value={form.tags}
         options={tagOptions}
         onChange={(v) => {
-          set('tags', v);
+          set({ tags: v });
         }}
         {...label('Tags')}
         compact={compact}
@@ -394,15 +304,17 @@ export function TransactionEditor({
       aria-label="Note"
       {...label('Note')}
       placeholder="Add a note"
+      maxLength={LIMITS.note}
       value={form.note}
       onChange={(e) => {
-        set('note', e.currentTarget.value);
+        set({ note: e.currentTarget.value });
       }}
       className={clsx(compact && styles.note)}
     />
   );
 
-  const splitButton = !isNew && !transaction.transfer && !isSplit && (
+  const isTransfer = parseCategoryValue(form.category).transferAccountId !== null;
+  const splitButton = !isNew && !isTransfer && !isSplit && (
     <Button
       size="compact-xs"
       variant="subtle"
@@ -414,7 +326,6 @@ export function TransactionEditor({
     </Button>
   );
 
-  // Copies the saved transaction (not unsaved edits in this form) to today.
   const copyButton = !isNew && (
     <Button
       size="compact-xs"
@@ -422,11 +333,17 @@ export function TransactionEditor({
       color="gray"
       leftSection={<IconCopy size={12} />}
       onClick={() => {
-        onDone();
-        bulkActions.copy([transaction.id]);
+        if (save()) bulkActions.copy([transaction.id]);
       }}
     >
       Copy to today
+    </Button>
+  );
+
+  /** What the row's icons and the keyboard do on larger screens; these apply right away. */
+  const sheetAction = (label: string, icon: ReactNode, run: () => void, color = 'gray') => (
+    <Button size="compact-xs" variant="subtle" color={color} leftSection={icon} onClick={run}>
+      {label}
     </Button>
   );
 
@@ -448,11 +365,33 @@ export function TransactionEditor({
           <div className={styles.extraActions}>
             {splitButton}
             {copyButton}
+            {sheetAction(
+              transaction.reconciled ? 'Mark not reconciled' : 'Mark reconciled',
+              <IconCircleCheck size={12} />,
+              () => {
+                bulkActions.toggleReconciled([transaction.id]);
+              },
+            )}
+            {sheetAction(
+              transaction.excluded ? 'Include in budgets' : 'Exclude from budgets',
+              <IconEyeOff size={12} />,
+              () => {
+                bulkActions.toggleExcluded([transaction.id]);
+              },
+            )}
+            {sheetAction(
+              'Delete',
+              <IconTrash size={12} />,
+              () => {
+                bulkActions.delete([transaction.id]);
+              },
+              'red',
+            )}
           </div>
         )}
         {error && <span className={styles.error}>{error}</span>}
         <div className={styles.stackActions}>
-          <Button variant="default" onClick={onDone}>
+          <Button variant="default" onClick={editorActions.close}>
             Cancel
           </Button>
           <Button onClick={save}>Save</Button>
@@ -463,6 +402,7 @@ export function TransactionEditor({
 
   return (
     <div
+      ref={rootRef}
       className={styles.row}
       onKeyDownCapture={onKeyDown}
       role="group"
@@ -477,7 +417,7 @@ export function TransactionEditor({
           </ActionIcon>
         </Tooltip>
         <Tooltip label="Cancel (Esc)">
-          <ActionIcon size={22} color="gray" onClick={onDone} aria-label="Cancel">
+          <ActionIcon size={22} color="gray" onClick={editorActions.close} aria-label="Cancel">
             <IconX size={14} />
           </ActionIcon>
         </Tooltip>

@@ -4,8 +4,15 @@
  */
 import { categoryTree } from '../aggregates/lookups';
 import type { EntityMap } from '../model';
+import { LIMITS } from '../schema/limits';
 import type { Account, Category, Cents, ISODate, Id } from '../schema/types';
-import { inferDateOrder, parseImportAmount, parseImportDate, type DateOrder } from './values';
+import {
+  inferDateOrder,
+  inferDecimalSeparator,
+  parseImportAmount,
+  parseImportDate,
+  type DateOrder,
+} from './values';
 
 export type ColumnRole =
   | 'ignore'
@@ -16,6 +23,8 @@ export type ColumnRole =
   | 'debit'
   /** Money into the account. */
   | 'credit'
+  /** Says "debit" or "credit" for an amount column without signs. */
+  | 'direction'
   | 'category'
   | 'account'
   | 'note';
@@ -27,6 +36,7 @@ export const SINGLE_ROLES: readonly ColumnRole[] = [
   'amount',
   'debit',
   'credit',
+  'direction',
   'category',
   'account',
 ];
@@ -53,6 +63,13 @@ const HEADER_RULES: readonly [ColumnRole, readonly RegExp[]][] = [
   ['note', [/memo|note|reference|comment/i]],
 ];
 
+/** Which way money goes, as a debit/credit column says it: -1 out, 1 in, or null if it doesn't. */
+function directionOf(text: string): 1 | -1 | null {
+  if (/^(d|dr|db|dbit|debit|withdrawal|out|money out)$/i.test(text.trim())) return -1;
+  if (/^(c|cr|crdt|credit|deposit|in|money in)$/i.test(text.trim())) return 1;
+  return null;
+}
+
 /** Guesses the mapping from the first rows. */
 export function inferMapping(rows: readonly (readonly string[])[]): ImportMapping {
   const width = Math.max(0, ...rows.map((r) => r.length));
@@ -69,21 +86,25 @@ export function inferMapping(rows: readonly (readonly string[])[]): ImportMappin
   const take = (role: ColumnRole, i: number) => {
     if (roles[i] === 'ignore' && !roles.includes(role)) roles[i] = role;
   };
+  const share = (i: number, test: (c: string) => boolean) => {
+    const values = column(i);
+    return values.length ? values.filter(test).length / values.length : 0;
+  };
+  const directions = roles.map((_, i) => share(i, (v) => directionOf(v) !== null) > 0.8);
   if (hasHeader) {
     for (const [role, patterns] of HEADER_RULES) {
       for (const re of patterns) {
         first.forEach((name, i) => {
+          // "Value date" isn't an amount, and "Debit/Credit" isn't when it holds those words.
+          if (role !== 'date' && (/\bdate\b/i.test(name) || directions[i])) return;
           if (re.test(name.trim())) take(role, i);
         });
       }
     }
   }
   // Fill what the headers didn't name from the values.
-  const share = (i: number, test: (c: string) => boolean) => {
-    const values = column(i);
-    return values.length ? values.filter(test).length / values.length : 0;
-  };
-  const free = () => roles.map((r, i) => (r === 'ignore' ? i : -1)).filter((i) => i !== -1);
+  const free = () =>
+    roles.map((r, i) => (r === 'ignore' && !directions[i] ? i : -1)).filter((i) => i !== -1);
   if (!roles.includes('date')) {
     const i = free().find((c) => share(c, (v) => parseImportDate(v, 'mdy') !== null) > 0.8);
     if (i !== undefined) take('date', i);
@@ -108,11 +129,20 @@ export function inferMapping(rows: readonly (readonly string[])[]): ImportMappin
     }
     if (best !== -1) take('payee', best);
   }
-  const dateColumn = roles.indexOf('date');
+  const all = (role: ColumnRole) => {
+    const i = roles.indexOf(role);
+    return i === -1 ? [] : rows.slice(hasHeader ? 1 : 0).map((r) => r[i] ?? '');
+  };
+  // Amounts that have signs of their own don't need the direction.
+  const amounts = all('amount');
+  if (amounts.length > 0 && !amounts.some((v) => (parseImportAmount(v) ?? 0) < 0)) {
+    const i = directions.indexOf(true);
+    if (i !== -1) take('direction', i);
+  }
   return {
     hasHeader,
     roles,
-    dateOrder: inferDateOrder(dateColumn === -1 ? [] : column(dateColumn)),
+    dateOrder: inferDateOrder(all('date')),
     flipSign: false,
   };
 }
@@ -185,24 +215,39 @@ function categoryMatcher(categories: EntityMap<Category>) {
   };
 }
 
+/** Finds accounts by name: null when several have it (open ones come before closed ones). */
+function accountMatcher(accounts: EntityMap<Account>) {
+  const byName = new Map<string, Account | null>();
+  for (const account of Object.values(accounts)) {
+    const key = account.name.trim().toLowerCase();
+    const seen = byName.get(key);
+    if (seen === undefined || (seen?.closed && !account.closed)) byName.set(key, account);
+    else if (!account.closed || seen?.closed) byName.set(key, null);
+  }
+  return (name: string): Id | null | undefined => {
+    const account = byName.get(name.trim().toLowerCase());
+    return account ? account.id : account;
+  };
+}
+
 /** "Transfer ↔ Savings", "Transfer > Savings", "Transfer: Savings", "Transfer to Savings" → that account. */
-function transferMatcher(accounts: EntityMap<Account>) {
-  const byName = new Map(Object.values(accounts).map((a) => [a.name.trim().toLowerCase(), a.id]));
+function transferMatcher(matchAccount: ReturnType<typeof accountMatcher>) {
   return (text: string): Id | undefined => {
     const m = /^\s*transfer\s*(?:↔|<->|->|>|›|:|-|–|to\b|from\b)?\s*(.+)$/i.exec(text);
-    return m?.[1] ? byName.get(m[1].trim().toLowerCase()) : undefined;
+    return m?.[1] ? (matchAccount(m[1]) ?? undefined) : undefined;
   };
 }
 
 /**
  * Builds a row per data line. `accountId` is the account chosen for the whole file, used
- * when there's no account column (or a row leaves it blank).
+ * when there's no account column (or a row leaves it blank); `lines` are the rows' lines in it.
  */
 export function buildRows(
   rows: readonly (readonly string[])[],
   mapping: ImportMapping,
   accountId: Id | null,
   lookups: ImportLookups,
+  lines?: readonly number[],
 ): ImportRow[] {
   const col = (role: ColumnRole) => mapping.roles.indexOf(role);
   const c = {
@@ -211,47 +256,70 @@ export function buildRows(
     amount: col('amount'),
     debit: col('debit'),
     credit: col('credit'),
+    direction: col('direction'),
     category: col('category'),
     account: col('account'),
     note: col('note'),
   };
   const cell = (r: readonly string[], i: number) => (i === -1 ? '' : (r[i] ?? '').trim());
-  const accountByName = new Map(
-    Object.values(lookups.accounts).map((a) => [a.name.trim().toLowerCase(), a.id]),
-  );
+  const matchAccount = accountMatcher(lookups.accounts);
   const matchCategory = categoryMatcher(lookups.categories);
-  const matchTransfer = transferMatcher(lookups.accounts);
+  const matchTransfer = transferMatcher(matchAccount);
   const start = mapping.hasHeader ? 1 : 0;
+  const body = rows.slice(start);
+  const decimal = inferDecimalSeparator(
+    [c.amount, c.debit, c.credit].flatMap((i) => (i === -1 ? [] : body.map((r) => cell(r, i)))),
+  );
+  const money = (r: readonly string[], i: number) =>
+    i === -1 ? null : parseImportAmount(cell(r, i), decimal);
 
-  return rows.slice(start).map((r, i): ImportRow => {
+  return body.map((r, i): ImportRow => {
     const problems: string[] = [];
     const dateText = cell(r, c.date);
     const date = parseImportDate(dateText, mapping.dateOrder);
     if (!date) problems.push(dateText ? `Unreadable date “${dateText}”` : 'No date');
 
-    let amount: Cents | null = null;
-    if (c.amount !== -1) amount = parseImportAmount(cell(r, c.amount));
-    const debit = c.debit === -1 ? null : parseImportAmount(cell(r, c.debit));
-    const credit = c.credit === -1 ? null : parseImportAmount(cell(r, c.credit));
+    let amount = money(r, c.amount);
+    const debit = money(r, c.debit);
+    const credit = money(r, c.credit);
     if (amount === null && (debit !== null || credit !== null))
       amount = Math.abs(credit ?? 0) - Math.abs(debit ?? 0);
+    const directionText = cell(r, c.direction);
+    if (amount !== null && directionText) {
+      const direction = directionOf(directionText);
+      if (direction) amount = Math.abs(amount) * direction || 0;
+      else problems.push(`“${directionText}” is neither debit nor credit`);
+    }
     if (amount !== null && mapping.flipSign) amount = -amount || 0;
     if (amount === null) problems.push('No amount');
 
     const accountText = cell(r, c.account);
-    const rowAccount = accountText ? accountByName.get(accountText.toLowerCase()) : accountId;
+    const rowAccount = accountText ? matchAccount(accountText) : accountId;
     if (!rowAccount)
-      problems.push(accountText ? `No account named “${accountText}”` : 'No account');
+      problems.push(
+        !accountText
+          ? 'No account'
+          : rowAccount === null
+            ? `More than one account is named “${accountText}”`
+            : `No account named “${accountText}”`,
+      );
+
+    const payee = cell(r, c.payee);
+    if (payee.length > LIMITS.payee)
+      problems.push(`Payee longer than ${LIMITS.payee.toLocaleString('en-US')} characters`);
+    const note = cell(r, c.note);
+    if (note.length > LIMITS.note)
+      problems.push(`Note longer than ${LIMITS.note.toLocaleString('en-US')} characters`);
 
     const categoryText = cell(r, c.category);
     const row: ImportRow = {
-      line: start + i + 1,
+      line: lines?.[start + i] ?? start + i + 1,
       date,
-      payee: cell(r, c.payee),
+      payee,
       amount,
       accountId: rowAccount ?? null,
       categoryText,
-      note: cell(r, c.note),
+      note,
       problems,
     };
     if (categoryText) {

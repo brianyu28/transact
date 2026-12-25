@@ -4,7 +4,8 @@
  * costs O(columns × categories) plus the transactions in its partial months.
  *
  * Spending is the negative of net expense amounts (refunds reduce it); income is the net
- * of income-category amounts. Transfers and excluded splits are never counted.
+ * of income-category amounts. Uncategorized money in is income, and uncategorized money out is
+ * spending, whatever the columns are. Transfers and excluded splits are never counted.
  */
 import {
   addDays,
@@ -19,7 +20,12 @@ import {
   type MonthKey,
 } from '@/lib/date';
 import { adjustmentsBetween, getLedger, netWorthSeries } from '../aggregates/balances';
-import { UNCATEGORIZED, type DocIndex } from '../aggregates/docIndex';
+import {
+  rollupKey,
+  UNCATEGORIZED,
+  UNCATEGORIZED_INCOME,
+  type DocIndex,
+} from '../aggregates/docIndex';
 import { categoryTree, type CategoryTree } from '../aggregates/lookups';
 import { budgetView, lineLabel } from '../budgets/views';
 import { getTransaction, type DocModel } from '../model';
@@ -70,31 +76,37 @@ export interface ReportColumn extends Span {
   key: string;
 }
 
-export interface ReportPeriod extends Span {
+export interface ReportPeriod extends ComparedSpan {
   unit: 'day' | 'month';
   columns: ReportColumn[];
   /** Calendar months the period touches. */
   months: MonthKey[];
 }
 
+/** A span and, when it was chosen as one ("year to date"), how it is compared. */
+export interface ComparedSpan extends Span {
+  comparison?: Comparison;
+}
+
 /** Spans of up to this many days are shown day by day; longer ones month by month. */
 export const DAILY_MAX_DAYS = 31;
 
 /** Columns for [from, to]: days for short spans, otherwise months clipped to the span. */
-export function reportPeriod(from: ISODate, to: ISODate): ReportPeriod {
+export function reportPeriod(from: ISODate, to: ISODate, comparison?: Comparison): ReportPeriod {
   if (to < from) to = from;
   const months = monthsBetween(monthKey(from), monthKey(to));
+  const compared = comparison ? { comparison } : {};
   if (diffDays(from, to) + 1 <= DAILY_MAX_DAYS) {
     const columns: ReportColumn[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) columns.push({ key: d, from: d, to: d });
-    return { from, to, unit: 'day', columns, months };
+    return { from, to, ...compared, unit: 'day', columns, months };
   }
   const columns = months.map((m) => ({
     key: m,
     from: maxDate(`${m}-01`, from),
     to: minDate(endOfMonth(`${m}-01`), to),
   }));
-  return { from, to, unit: 'month', columns, months };
+  return { from, to, ...compared, unit: 'month', columns, months };
 }
 
 /** Whether the span is made of whole calendar months. */
@@ -104,7 +116,8 @@ export const isWholeMonths = (span: Span): boolean =>
 /** How a span is compared: the months or days before it, or the same dates a month or year earlier. */
 export type Comparison = 'months' | 'days' | 'month-to-date' | 'year-to-date';
 
-export function comparisonKind(span: Span): Comparison {
+export function comparisonKind(span: ComparedSpan): Comparison {
+  if (span.comparison) return span.comparison;
   if (isWholeMonths(span)) return 'months';
   if (span.from === startOfMonth(span.from) && monthKey(span.from) === monthKey(span.to))
     return 'month-to-date';
@@ -118,7 +131,7 @@ export function comparisonKind(span: Span): Comparison {
  * same days of the previous month (or year) for a month (or year) to date, otherwise as
  * many days just before.
  */
-export function previousSpan(span: Span): Span {
+export function previousSpan(span: ComparedSpan): Span {
   switch (comparisonKind(span)) {
     case 'months': {
       const count = monthsBetween(monthKey(span.from), monthKey(span.to)).length;
@@ -165,7 +178,7 @@ export function forEachCategoryNet(
       const t = getTransaction(doc, id);
       if (!t || t.transfer) continue;
       for (const split of effectiveSplits(t)) {
-        if (split.excluded === excluded) fn(split.categoryId ?? UNCATEGORIZED, split.amount);
+        if (split.excluded === excluded) fn(rollupKey(split), split.amount);
       }
     }
   }
@@ -181,28 +194,23 @@ function spendingMatrix(
   const tree = categoryTree(doc.categories);
   const matrix = new Map<Id, Cents[]>();
   columns.forEach((column, i) => {
-    // Net per category over the column first: uncategorized inflows only drop out on balance.
-    const nets = new Map<Id, Cents>();
     forEachCategoryNet(doc, index, column, false, (categoryId, net) => {
-      nets.set(categoryId, (nets.get(categoryId) ?? 0) + net);
-    });
-    for (const [categoryId, net] of nets) {
       let bucket: Id | null;
       if (categoryId === UNCATEGORIZED) {
-        if (parentId !== null || net > 0) continue; // uncategorized inflows aren't spending
+        if (parentId !== null) return;
         bucket = UNCATEGORIZED;
       } else {
-        if (tree.byId.get(categoryId)?.kind !== 'expense') continue;
+        if (tree.byId.get(categoryId)?.kind !== 'expense') return;
         bucket = bucketFor(tree, categoryId, parentId);
       }
-      if (bucket === null) continue;
+      if (bucket === null) return;
       let row = matrix.get(bucket);
       if (!row) {
         row = new Array<Cents>(columns.length).fill(0);
         matrix.set(bucket, row);
       }
       row[i] = (row[i] ?? 0) - net;
-    }
+    });
   });
   return { tree, matrix };
 }
@@ -272,7 +280,7 @@ export interface BreakdownRow {
 export function categoryBreakdown(
   doc: Pick<DocModel, 'categories' | 'transactions'>,
   index: DocIndex,
-  span: Span,
+  span: ComparedSpan,
   parentId: Id | null = null,
 ): { rows: BreakdownRow[]; total: Cents; previousTotal: Cents } {
   const current = spendingMatrix(doc, index, [span], parentId);
@@ -313,31 +321,15 @@ export function incomeVsSpending(
 ): IncomeSpending[] {
   const tree = categoryTree(doc.categories);
   return columns.map((column) => {
-    const nets = new Map<Id, Cents>();
-    const add = (categoryId: Id, net: Cents) => {
-      nets.set(categoryId, (nets.get(categoryId) ?? 0) + net);
-    };
     let income = 0;
     let spending = 0;
-    const tally = () => {
-      for (const [categoryId, net] of nets) {
-        const kind =
-          categoryId === UNCATEGORIZED
-            ? net > 0
-              ? 'income'
-              : 'expense'
-            : tree.byId.get(categoryId)?.kind;
-        if (kind === 'income') income += net;
-        else if (kind === 'expense') spending -= net;
-      }
-      nets.clear();
+    const add = (key: Id, net: Cents) => {
+      const kind = tree.byId.get(key)?.kind;
+      if (kind === 'income' || key === UNCATEGORIZED_INCOME) income += net;
+      else if (kind === 'expense' || key === UNCATEGORIZED) spending -= net;
     };
     forEachCategoryNet(doc, index, column, false, add);
-    tally();
-    if (options.includeExcluded) {
-      forEachCategoryNet(doc, index, column, true, add);
-      tally();
-    }
+    if (options.includeExcluded) forEachCategoryNet(doc, index, column, true, add);
     return { income, spending, net: income - spending };
   });
 }
@@ -416,8 +408,9 @@ export function netWorthChanges(
   return columns.map((_, i) => {
     const start = points[i]?.net ?? 0;
     const end = points[i + 1]?.net ?? 0;
-    const from = i === 0 ? startDate : (ends[i - 1] as ISODate);
-    const to = ends[i] as ISODate;
+    // A balance update is for the start of its day, so it's part of the day before's end balance.
+    const from = addDays(i === 0 ? startDate : (ends[i - 1] as ISODate), 1);
+    const to = addDays(ends[i] as ISODate, 1);
     const market = ledgers.reduce((s, l) => s + adjustmentsBetween(l, from, to), 0);
     return { start, end, change: end - start, market, saved: end - start - market };
   });

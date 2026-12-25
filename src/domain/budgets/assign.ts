@@ -2,13 +2,15 @@
  * Decides which budget (if any) each split counts against. Precedence:
  *
  *   1. Excluded splits, transfers and income categories count against nothing.
- *   2. Custom budgets (matched by tags and date range), in priority order; within one,
- *      the most specific category line, else its "Everything Else" line, else unallocated.
+ *   2. Custom budgets (matched by tags and date range, archived or not), in priority order;
+ *      within one, the most specific category line, else its "Everything Else" line, else
+ *      unallocated.
  *   3. Monthly and annual lines whose categories include the split's category or an
  *      ancestor: the DEEPEST match wins across both tiers; ties go by the tier order setting.
- *   4. "Everything Else" (the preferred tier first), for categorized spending and,
+ *   4. Other uncategorized money in is income, so it counts against nothing.
+ *   5. "Everything Else" (the preferred tier first), for categorized spending and,
  *      if enabled, uncategorized spending.
- *   5. Otherwise "Unbudgeted", so no spending silently disappears.
+ *   6. Otherwise "Unbudgeted", so no spending silently disappears.
  *
  * Lines come from the created period when it exists, else from the defaults (template).
  */
@@ -77,8 +79,7 @@ export function createAssigner(options: {
   const eeOrder: BudgetTier[] =
     settings.everythingElseTier === 'monthly' ? ['monthly', 'annual'] : ['annual', 'monthly'];
 
-  const customs = options.custom
-    .filter((b) => !b.archived)
+  const customs = [...options.custom]
     .sort((a, b) => a.priority - b.priority)
     .map((b) => ({
       budget: b,
@@ -138,7 +139,10 @@ export function createAssigner(options: {
         }
       }
 
-      // 4. Everything Else.
+      // 4. Uncategorized income.
+      if (!split.categoryId && split.amount > 0) return null;
+
+      // 5. Everything Else.
       if (split.categoryId || settings.uncategorizedToEverythingElse) {
         for (const tier of eeOrder) {
           const line = tiers[tier].everythingElse;

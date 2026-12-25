@@ -11,8 +11,13 @@ import { iterateTransactions, type DocModel } from '../model';
 import type { Cents, Id, Transaction } from '../schema/types';
 import { effectiveSplits } from '../transactions/splits';
 
-/** Rollup key used for splits without a category. */
+/** Rollup keys used for splits without a category: money out, and money in. */
 export const UNCATEGORIZED = '';
+export const UNCATEGORIZED_INCOME = '+';
+
+/** The rollup key of a split. Uncategorized money in counts as income, so it has its own. */
+export const rollupKey = (split: { categoryId?: Id | undefined; amount: Cents }): Id =>
+  split.categoryId ?? (split.amount > 0 ? UNCATEGORIZED_INCOME : UNCATEGORIZED);
 
 /** Payees repeat a lot, so their reversed text is cached (and the cache bounded). */
 const descendingCache = new Map<string, string>();
@@ -98,7 +103,7 @@ export class DocIndex {
   readonly byDate: string[] = [];
   /** Per account, sorted keys (see `sortKey`). */
   readonly byAccount = new Map<Id, string[]>();
-  /** month → categoryId (or UNCATEGORIZED) → net amount, excluding transfers and excluded splits. */
+  /** month → `rollupKey` → net amount, excluding transfers and excluded splits. */
   readonly categoryByMonth = new Map<MonthKey, Map<Id, Cents>>();
   /** Same shape as `categoryByMonth`, for excluded splits only (transfers still left out). */
   readonly excludedByMonth = new Map<MonthKey, Map<Id, Cents>>();
@@ -115,7 +120,7 @@ export class DocIndex {
 
   static build(doc: DocModel): DocIndex {
     const index = new DocIndex();
-    for (const t of iterateTransactions(doc)) index.add(t, false);
+    for (const t of iterateTransactions(doc)) index.add(t, 'append');
     index.byDate.sort();
     for (const keys of index.byAccount.values()) keys.sort();
     return index;
@@ -124,8 +129,11 @@ export class DocIndex {
   /** Applies a change to one transaction (`prev` absent = created, `next` absent = deleted). */
   update(prev: Transaction | undefined, next: Transaction | undefined): void {
     if (prev === next) return;
-    if (prev) this.remove(prev);
-    if (next) this.add(next, true);
+    // Most edits leave a transaction where it is in the lists, which are the slow part.
+    const inPlace =
+      prev !== undefined && prev.accountId === next?.accountId && sortKey(prev) === sortKey(next);
+    if (prev) this.remove(prev, inPlace);
+    if (next) this.add(next, inPlace ? 'keep' : 'insert');
     this.version++;
   }
 
@@ -139,7 +147,8 @@ export class DocIndex {
     return out;
   }
 
-  private add(t: Transaction, sorted: boolean): void {
+  /** `lists` says what to do with the sorted key lists; 'append' leaves sorting to the caller. */
+  private add(t: Transaction, lists: 'append' | 'insert' | 'keep'): void {
     const key = sortKey(t);
     let accountKeys = this.byAccount.get(t.accountId);
     if (!accountKeys) {
@@ -162,21 +171,23 @@ export class DocIndex {
       }
       set.add(key);
     }
-    if (sorted) {
+    if (lists === 'insert') {
       insertSorted(this.byDate, key);
       insertSorted(accountKeys, key);
-    } else {
+    } else if (lists === 'append') {
       this.byDate.push(key);
       accountKeys.push(key);
     }
     this.applyAmounts(t, 1);
   }
 
-  private remove(t: Transaction): void {
+  private remove(t: Transaction, keepInLists: boolean): void {
     const key = sortKey(t);
-    removeSorted(this.byDate, key);
-    const accountKeys = this.byAccount.get(t.accountId);
-    if (accountKeys) removeSorted(accountKeys, key);
+    if (!keepInLists) {
+      removeSorted(this.byDate, key);
+      const accountKeys = this.byAccount.get(t.accountId);
+      if (accountKeys) removeSorted(accountKeys, key);
+    }
     this.unreconciled.get(t.accountId)?.delete(key);
     if (t.statementId) this.byStatement.get(t.statementId)?.delete(key);
     this.applyAmounts(t, -1);
@@ -200,7 +211,7 @@ export class DocIndex {
         byCategory = new Map();
         target.set(month, byCategory);
       }
-      addTo(byCategory, split.categoryId ?? UNCATEGORIZED, sign * split.amount);
+      addTo(byCategory, rollupKey(split), sign * split.amount);
     }
   }
 }

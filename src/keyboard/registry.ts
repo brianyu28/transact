@@ -94,6 +94,20 @@ function inDialog(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[role="dialog"]') !== null;
 }
 
+/** Whether a modal is open, even if focus has fallen outside it. */
+function modalOpen(): boolean {
+  return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+}
+
+/** Whether the focused control uses this key itself (Enter on a link, arrows in a menu). */
+function handledByControl(target: EventTarget | null, combo: string): boolean {
+  if (!(target instanceof Element)) return false;
+  const inList = '[role="menu"], [role="listbox"], [role="radiogroup"], [role="tablist"]';
+  if (combo === 'enter' || combo === 'space')
+    return target.closest(`a[href], button, summary, [role="button"], ${inList}`) !== null;
+  return combo.startsWith('arrow') && target.closest(inList) !== null;
+}
+
 let installed = false;
 
 /** Installs the global keydown listener (idempotent). Returns an uninstall function. */
@@ -104,10 +118,13 @@ export function installKeyboard(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.repeat) return;
+    if (e.isComposing) return;
     const combo = comboFromEvent(e);
-    if (!combo) return;
-    const restricted = isTypingTarget(e.target) || inDialog(e.target);
+    if (!combo || handledByControl(e.target, combo)) return;
+    const typing = isTypingTarget(e.target);
+    // A character typed into a field is text, whatever it is bound to.
+    if (typing && e.key.length === 1 && !/(mod|ctrl|alt)\+/.test(combo)) return;
+    const restricted = typing || inDialog(e.target) || modalOpen();
     const overrides = prefsStore.getState().keybindings;
     const candidates = (COMMANDS as readonly CommandInfo[]).filter(
       (c) => (!restricted || c.allowInInputs) && activeHandler(c.id),
@@ -121,7 +138,8 @@ export function installKeyboard(): () => void {
           if (binding === typed) {
             e.preventDefault();
             e.stopPropagation();
-            runCommand(c.id as CommandId);
+            // A held key runs only commands that make sense repeated, like moving the cursor.
+            if (!e.repeat || c.repeat) runCommand(c.id as CommandId);
             return 'run';
           }
           if (binding.startsWith(`${typed} `)) prefix = true;

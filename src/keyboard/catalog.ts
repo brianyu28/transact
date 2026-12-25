@@ -11,6 +11,8 @@ export interface CommandInfo {
   keys: readonly string[];
   /** Also fires while typing in a text field. */
   allowInInputs?: boolean;
+  /** Keeps running while its key is held down. */
+  repeat?: boolean;
 }
 
 export type CommandGroup = 'General' | 'Navigation' | 'File' | 'Edit' | 'Transactions' | 'Budgets';
@@ -21,6 +23,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   'File',
   'Edit',
   'Transactions',
+  'Budgets',
 ];
 
 export const COMMANDS = [
@@ -56,14 +59,26 @@ export const COMMANDS = [
   { id: 'file.new', title: 'New file', group: 'File', keys: [] },
   { id: 'file.close', title: 'Close file', group: 'File', keys: [] },
   // Edit
-  { id: 'edit.undo', title: 'Undo', group: 'Edit', keys: ['mod+z'] },
-  { id: 'edit.redo', title: 'Redo', group: 'Edit', keys: ['mod+shift+z', 'mod+y'] },
+  { id: 'edit.undo', title: 'Undo', group: 'Edit', keys: ['mod+z'], repeat: true },
+  { id: 'edit.redo', title: 'Redo', group: 'Edit', keys: ['mod+shift+z', 'mod+y'], repeat: true },
   // Transactions
   { id: 'txn.new', title: 'New transaction', group: 'Transactions', keys: ['n'] },
   { id: 'txn.filter', title: 'Filter transactions', group: 'Transactions', keys: ['/'] },
   { id: 'txn.import', title: 'Import CSV…', group: 'Transactions', keys: [] },
-  { id: 'txn.next', title: 'Next transaction', group: 'Transactions', keys: ['j', 'arrowdown'] },
-  { id: 'txn.prev', title: 'Previous transaction', group: 'Transactions', keys: ['k', 'arrowup'] },
+  {
+    id: 'txn.next',
+    title: 'Next transaction',
+    group: 'Transactions',
+    keys: ['j', 'arrowdown'],
+    repeat: true,
+  },
+  {
+    id: 'txn.prev',
+    title: 'Previous transaction',
+    group: 'Transactions',
+    keys: ['k', 'arrowup'],
+    repeat: true,
+  },
   { id: 'txn.select', title: 'Select / deselect', group: 'Transactions', keys: ['x'] },
   { id: 'txn.selectAll', title: 'Select all shown', group: 'Transactions', keys: ['shift+a'] },
   { id: 'txn.clear', title: 'Clear selection', group: 'Transactions', keys: ['escape'] },

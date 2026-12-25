@@ -124,7 +124,7 @@ function LineRow({
           className={styles.labelLink}
           title={`Show ${line.label} transactions`}
           onClick={() => {
-            filterRegisterToBudget(line.label, view.bounds);
+            filterRegisterToBudget({ id: line.lineId, name: line.label }, view.bounds);
             navigate('/transactions');
           }}
         >

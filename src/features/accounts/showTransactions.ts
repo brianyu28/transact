@@ -3,7 +3,7 @@ import { registerActions } from '@/features/transactions/registerStore';
 
 /** Filter text that selects exactly this account in the register. */
 export function accountQuery(account: Pick<Account, 'name'>): string {
-  return `acct:"${account.name}"`;
+  return `acct:"${account.name.replace(/"/g, '""')}"`;
 }
 
 /** Points the register at one account (the caller navigates to /transactions). */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { serializeModel } from '@/persistence/codec/serialize';
 import { generateDemoDocument } from '../demo/generate';
-import { countTransactions } from '../model';
+import { countTransactions, getTransaction, modelToFile } from '../model';
 import { parseDocument } from './document';
 import { runMigrations, MigrationError, type Migration } from './migrations';
 import { createEmptyDocument } from './defaults';
@@ -27,6 +27,7 @@ describe('parseDocument', () => {
       expect(result.migrated).toHaveLength(CURRENT_SCHEMA_VERSION - v);
       expect(result.model.meta.fileId).toMatch(/^fil_/);
       expect(result.integrityIssues).toEqual([]);
+      expect(result.repairs).toEqual([]);
     }
   });
 
@@ -72,6 +73,48 @@ describe('parseDocument', () => {
       ok: false,
       error: { kind: 'encrypted' },
     });
+  });
+
+  it('repairs values that older versions could save but not open', () => {
+    const doc = createEmptyDocument({ appVersion: 'test' });
+    const at = doc.meta.createdAt;
+    const txn = { accountId: 'acc_aaaa', amount: 1, createdAt: at, updatedAt: at };
+    const tax = { base: 'wages', schedule: { kind: 'flat', rate: 6.25 } };
+    const file = {
+      ...modelToFile(doc),
+      accounts: [{ id: 'acc_aaaa', name: 'n'.repeat(201), type: 'cash', order: 0, updatedAt: at }],
+      transactions: [
+        { ...txn, id: 'txn_aaaa', date: '2026-03-NaN', payee: 'Shop' },
+        { ...txn, id: 'txn_bbbb', date: '2026-03-05', payee: 'p'.repeat(501) },
+      ],
+      planner: {
+        scenarios: [
+          {
+            id: 'pln_aaaa',
+            name: 'Plan',
+            year: 2026,
+            incomes: [],
+            deductions: [],
+            taxes: [{ ...tax, id: 'pli_aaaa', name: '', baseFactor: 0 }],
+            updatedAt: at,
+          },
+        ],
+      },
+    };
+    file.settings = { ...file.settings, reconcileGraceDays: 75 };
+    const result = parseDocument(JSON.stringify(file));
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.repairs).toHaveLength(7);
+    expect(result.repairs).toContainEqual({
+      entityId: 'txn_aaaa',
+      message: `“Shop”: unreadable date “2026-03-NaN” changed to ${at.slice(0, 10)}, when it was added`,
+    });
+    const { model } = result;
+    expect(getTransaction(model, 'txn_bbbb')?.payee).toHaveLength(500);
+    const rule = model.planner.scenarios.pln_aaaa?.taxes[0];
+    expect(rule).toMatchObject({ name: 'Untitled', disabled: true });
+    expect(rule?.schedule).toEqual({ kind: 'flat', rate: 1 });
+    expect(parseDocument(serializeModel(model))).toMatchObject({ ok: true, repairs: [] });
   });
 
   it('reports schema violations such as splits that do not add up', () => {

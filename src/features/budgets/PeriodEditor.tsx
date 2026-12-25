@@ -65,8 +65,11 @@ export function PeriodEditor({ period, label }: { period: BudgetPeriod; label: s
             onNote={(note) => {
               change(line.templateLineId, { note });
             }}
-            onPlan={(plan) => {
-              change(line.templateLineId, { plan });
+            onPlan={(plan, budget) => {
+              change(line.templateLineId, {
+                plan,
+                ...(budget === undefined ? {} : { base: budget - line.rollover }),
+              });
             }}
             onDelete={() => {
               if (

@@ -1,0 +1,37 @@
+@use '@/styles/tokens' as *;
+
+.root {
+  margin-bottom: $space-4;
+}
+
+.title {
+  margin: 0 0 $space-1;
+  font-size: $font-sm;
+  font-weight: 600;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  padding: $space-1 0;
+}
+
+.name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  font-size: $font-sm;
+  color: var(--tx-text-dim);
+}

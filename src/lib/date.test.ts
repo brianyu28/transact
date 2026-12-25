@@ -9,6 +9,7 @@ import {
   formatDate,
   fromEpochDay,
   isISODate,
+  parseTypedDate,
   toEpochDay,
   today,
 } from './date';
@@ -21,6 +22,13 @@ describe('date utilities', () => {
     expect(isISODate('2026-13-01')).toBe(false);
     expect(isISODate('2026-1-01')).toBe(false);
     expect(isISODate(20260101)).toBe(false);
+  });
+
+  it('reads two-digit years as this century', () => {
+    expect(parseTypedDate('0026-12-24')).toBe('2026-12-24');
+    expect(parseTypedDate('2026-12-24')).toBe('2026-12-24');
+    expect(parseTypedDate('0202-12-24')).toBeNull();
+    expect(parseTypedDate('')).toBeNull();
   });
 
   it('round-trips epoch days', () => {

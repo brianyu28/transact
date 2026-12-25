@@ -38,8 +38,8 @@ export function useReportPeriod(range: RangeSelection): ReportPeriod {
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
   return useMemo(() => {
     const now = today();
-    if (range.key === 'mtd') return reportPeriod(startOfMonth(now), now);
-    if (range.key === 'ytd') return reportPeriod(startOfYear(now), now);
+    if (range.key === 'mtd') return reportPeriod(startOfMonth(now), now, 'month-to-date');
+    if (range.key === 'ytd') return reportPeriod(startOfYear(now), now, 'year-to-date');
     if (range.key === 'custom')
       return reportPeriod(range.from, range.to < range.from ? range.from : range.to);
     const first =

@@ -34,4 +34,6 @@ function installBrowserStubs() {
     disconnect(): void {}
   }
   window.ResizeObserver = ResizeObserverStub;
+
+  Element.prototype.scrollIntoView = () => undefined;
 }

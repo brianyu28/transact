@@ -1,6 +1,6 @@
 /** Reading the dates and amounts banks put in CSV exports. */
-import { makeDate, daysInMonth, type ISODate } from '@/lib/date';
-import { parseMoney, type Cents } from '@/lib/money';
+import { isISODate, makeDate, type ISODate } from '@/lib/date';
+import { parseAmount, type Cents, type DecimalSeparator } from '@/lib/money';
 
 /** Order of day, month and year in dates that don't start with a four-digit year. */
 export type DateOrder = 'mdy' | 'dmy';
@@ -26,14 +26,14 @@ function monthFromName(word: string): number | null {
 }
 
 function valid(year: number, month: number, day: number): ISODate | null {
-  if (year < 100) year += 2000;
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
-  return makeDate(year, month, day);
+  if (year < 100) year += year < 70 ? 2000 : 1900;
+  const date = makeDate(year, month, day);
+  return year >= 1000 && isISODate(date) ? date : null;
 }
 
 /**
- * Parses "2026-03-05", "3/5/2026", "05.03.26", "5 Mar 2026", "Mar 5, 2026" and the like,
- * ignoring a trailing time. `order` settles numeric dates like 03/05/2026.
+ * Parses "2026-03-05", "3/5/2026", "05.03.26", "5 Mar 2026", "Mar 5th, 2026" and the
+ * like, ignoring a trailing time. `order` settles numeric dates like 03/05/2026.
  */
 export function parseImportDate(text: string, order: DateOrder): ISODate | null {
   const s = text.trim().replace(/[T ]\d{1,2}:\d{2}.*$/, '');
@@ -43,9 +43,9 @@ export function parseImportDate(text: string, order: DateOrder): ISODate | null 
   const named = [a, b].findIndex((p) => /^[a-z]/i.test(p));
   if (named !== -1) {
     const month = monthFromName(parts[named] as string);
-    const day = Number(named === 0 ? b : a);
-    if (month === null || !/^\d+$/.test(c)) return null;
-    return valid(Number(c), month, day);
+    const day = /^(\d{1,2})(st|nd|rd|th)?$/i.exec(named === 0 ? b : a)?.[1];
+    if (month === null || day === undefined || !/^\d+$/.test(c)) return null;
+    return valid(Number(c), month, Number(day));
   }
   if (![a, b, c].every((p) => /^\d+$/.test(p))) return null;
   if (a.length === 4) return valid(Number(a), Number(b), Number(c));
@@ -54,7 +54,10 @@ export function parseImportDate(text: string, order: DateOrder): ISODate | null 
     : valid(Number(c), Number(b), Number(a));
 }
 
-/** Guesses the day/month order from sample values (a part over 12 must be the day). */
+/**
+ * Guesses the day/month order from sample values: a part over 12 must be the day, and
+ * otherwise dates with dots ("05.03.2026") put the day first.
+ */
 export function inferDateOrder(samples: readonly string[]): DateOrder {
   for (const text of samples) {
     const m = /^\s*(\d{1,2})[/.-](\d{1,2})[/.-]\d{2,4}/.exec(text);
@@ -62,28 +65,46 @@ export function inferDateOrder(samples: readonly string[]): DateOrder {
     if (Number(m[1]) > 12) return 'dmy';
     if (Number(m[2]) > 12) return 'mdy';
   }
-  return 'mdy';
+  return samples.some((text) => /^\s*\d{1,2}\.\d{1,2}\.\d/.test(text)) ? 'dmy' : 'mdy';
+}
+
+/**
+ * Guesses which character comes before the cents in an amount column. "1.234" alone could be
+ * either, so other values decide ("12,50", "1.234.567"); if none do, it's a thousands
+ * separator, since amounts rarely have three decimals.
+ */
+export function inferDecimalSeparator(samples: readonly string[]): DecimalSeparator {
+  const other = (c: string | undefined): DecimalSeparator => (c === ',' ? '.' : ',');
+  let fallback: DecimalSeparator = '.';
+  for (const text of samples) {
+    const number = /[\d.,]*\d/.exec(text)?.[0] ?? '';
+    const separators = number.match(/[.,]/g) ?? [];
+    const last = separators.at(-1);
+    if (last === undefined) continue;
+    if (separators.some((c) => c !== last)) return last as DecimalSeparator;
+    if (separators.length > 1) return other(last);
+    const [before = '', after = ''] = number.split(last);
+    if (after.length !== 3 || !/^[1-9]\d{0,2}$/.test(before)) return last as DecimalSeparator;
+    fallback = other(last);
+  }
+  return fallback;
 }
 
 /**
  * Parses an amount as banks write it: "$1,234.56", "-12.30", "(12.30)", "12.30-",
  * "12.30 CR" / "12.30 DR", or "1.234,56" with a decimal comma. Blank is null.
  */
-export function parseImportAmount(text: string): Cents | null {
-  let s = text.trim().replace(/[£€¥\u00a0]/g, '');
-  if (s === '') return null;
-  let sign = 1;
+export function parseImportAmount(text: string, decimal: DecimalSeparator = '.'): Cents | null {
+  let s = text.trim();
   const suffix = /\s*(CR|DR)$/i.exec(s);
-  if (suffix) {
-    if (suffix[1]?.toUpperCase() === 'DR') sign = -1;
-    s = s.slice(0, suffix.index);
-  }
+  if (suffix) s = s.slice(0, suffix.index);
+  let sign = 1;
   if (s.endsWith('-')) {
-    sign = -sign;
+    sign = -1;
     s = s.slice(0, -1);
   }
-  // A decimal comma: "1.234,56" or "12,5".
-  if (/^[-+(]?\$?\d{1,3}(\.\d{3})*,\d{1,2}\)?$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
-  const cents = parseMoney(s);
-  return cents === null ? null : cents * sign || 0;
+  const cents = parseAmount(s, decimal);
+  if (cents === null) return null;
+  // DR always means money out, whether or not the number has a minus too.
+  return (suffix?.[1]?.toUpperCase() === 'DR' ? -Math.abs(cents) : cents * sign) || 0;
 }

@@ -1,18 +1,23 @@
 /**
- * Entity-level merge of two versions of a document that diverged (edited on two devices).
+ * Merge of two versions of a document that diverged (edited on two devices).
  *
- * With a common base (the version both started from), each record is compared on both
- * sides:
+ * With a common base (the version both started from), each record is compared on both sides:
  *   - changed on one side only → that side's version (including deletions)
- *   - changed identically on both → either
- *   - changed differently on both → a conflict: the more recent edit (updatedAt) wins, an
- *     edit always beats a deletion (nothing is silently lost), and every conflict is
- *     reported so the user can review it.
+ *   - changed on both → merged property by property; where both changed the same thing, the
+ *     more recent edit (updatedAt) wins and is reported as a conflict. Properties that only
+ *     make sense together (a transaction's amount, splits, category and transfer) count as one.
+ *   - edited on one side, deleted on the other → the edit (nothing is silently lost)
  * Without a base (first sync between devices), records present on one side are kept,
- * unless the other side's tombstone shows a deletion newer than the record's last edit.
+ * unless the other side's tombstone shows a deletion newer than the record's last edit, and
+ * the newer version of a record present on both wins whole.
+ *
+ * Merging records one by one can break what ties them together, so `mergeReferences.ts` then
+ * restores or removes links and combines records that mean the same thing.
  */
 import { iterateTransactions, putTransaction, type DocModel, type EntityMap } from '../model';
 import type { Id, Transaction } from '../schema/types';
+import { SETTINGS } from '../settings/registry';
+import { repairReferences } from './mergeReferences';
 
 export interface MergeConflict {
   collection: string;
@@ -20,6 +25,8 @@ export interface MergeConflict {
   /** Human-readable description of the record (e.g. payee and date). */
   label: string;
   resolution: 'kept-local' | 'kept-remote' | 'kept-edit-over-delete';
+  /** What was done, when `resolution` doesn't say it all. */
+  detail?: string;
 }
 
 export interface MergeResult {
@@ -44,7 +51,6 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   );
 }
 
-type Labeler<T> = (item: T) => string;
 type Stamped = { id: Id; updatedAt?: string };
 
 interface Context {
@@ -56,12 +62,106 @@ interface Context {
   hasBase: boolean;
 }
 
+interface ListShape {
+  /** The property that identifies an entry. */
+  id: string;
+  together?: readonly (readonly string[])[];
+}
+
+interface Collection<T> {
+  name: string;
+  label: (item: T) => string;
+  /** Properties that are merged as one value. */
+  together?: readonly (readonly (keyof T & string)[])[];
+  /** Properties holding a list of records, merged entry by entry. */
+  lists?: Partial<Record<keyof T & string, ListShape>>;
+  /** Whether the other device's edit is the newer one, for records without `updatedAt`. */
+  remoteNewer?: boolean;
+}
+
+type Fields = Record<string, unknown>;
+
+/** Merges two edits of one record. `clashed` tells whether both changed the same thing. */
+function mergeRecord(
+  base: Fields,
+  local: Fields,
+  remote: Fields,
+  remoteNewer: boolean,
+  together: readonly (readonly string[])[] = [],
+  lists: Record<string, ListShape | undefined> = {},
+): { value: Fields; clashed: boolean } {
+  const value: Fields = {};
+  let clashed = false;
+  const done = new Set(['updatedAt']);
+  for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    if (done.has(key)) continue;
+    const keys = together.find((g) => g.includes(key)) ?? [key];
+    for (const k of keys) done.add(k);
+    const pick = (side: Fields) => keys.map((k) => side[k]);
+    const [b, l, r] = [pick(base), pick(local), pick(remote)];
+    let winner = local;
+    if (!deepEqual(l, r)) {
+      const shape = lists[key];
+      if (shape && Array.isArray(local[key]) && Array.isArray(remote[key])) {
+        const list = mergeList(
+          (base[key] ?? []) as Fields[],
+          local[key] as Fields[],
+          remote[key] as Fields[],
+          shape,
+          remoteNewer,
+        );
+        value[key] = list.value;
+        clashed ||= list.clashed;
+        continue;
+      }
+      if (deepEqual(b, l)) winner = remote;
+      else if (!deepEqual(b, r)) {
+        clashed = true;
+        if (remoteNewer) winner = remote;
+      }
+    }
+    for (const k of keys) if (winner[k] !== undefined) value[k] = winner[k];
+  }
+  const stamps = [local.updatedAt, remote.updatedAt].filter((x) => x !== undefined);
+  if (stamps.length) value.updatedAt = stamps.sort().at(-1);
+  return { value, clashed };
+}
+
+/** Merges a list of records entry by entry, in the newer edit's order. */
+function mergeList(
+  base: readonly Fields[],
+  local: readonly Fields[],
+  remote: readonly Fields[],
+  { id: idKey, together }: ListShape,
+  remoteNewer: boolean,
+): { value: Fields[]; clashed: boolean } {
+  const byId = (list: readonly Fields[]) => new Map(list.map((x) => [x[idKey], x]));
+  const [b, l, r] = [byId(base), byId(local), byId(remote)];
+  const value: Fields[] = [];
+  let clashed = false;
+  const order = remoteNewer ? [...r.keys(), ...l.keys()] : [...l.keys(), ...r.keys()];
+  for (const id of new Set(order)) {
+    const [bx, lx, rx] = [b.get(id), l.get(id), r.get(id)];
+    if (lx && rx) {
+      const entry = mergeRecord(bx ?? {}, lx, rx, remoteNewer, together);
+      value.push(entry.value);
+      clashed ||= entry.clashed;
+    } else {
+      // On one side only: added there, or deleted on the other (an edit beats a deletion).
+      const present = (lx ?? rx) as Fields;
+      if (bx && deepEqual(bx, present)) continue;
+      if (bx) clashed = true;
+      value.push(present);
+    }
+  }
+  return { value, clashed };
+}
+
 function mergeMap<T extends Stamped>(
-  collection: string,
+  { name: collection, label, together, lists, remoteNewer: newer }: Collection<T>,
   base: EntityMap<T> | undefined,
   local: EntityMap<T>,
   remote: EntityMap<T>,
-  label: Labeler<T>,
   ctx: Context,
 ): EntityMap<T> {
   const out: EntityMap<T> = {};
@@ -71,47 +171,31 @@ function mergeMap<T extends Stamped>(
     const l = local[id];
     const r = remote[id];
     let pick: T | undefined;
-    if (!ctx.hasBase) {
-      pick = l ?? r;
-      if (l && r && !deepEqual(l, r)) {
-        const remoteNewer = (r.updatedAt ?? '') > (l.updatedAt ?? '');
-        pick = remoteNewer ? r : l;
-        ctx.conflicts.push({
-          collection,
-          id,
-          label: label(l),
-          resolution: remoteNewer ? 'kept-remote' : 'kept-local',
-        });
+    const report = (item: T, resolution: MergeConflict['resolution']) =>
+      ctx.conflicts.push({ collection, id, label: label(item), resolution });
+    if (l && r) {
+      if (deepEqual(l, r)) pick = l;
+      else if (b && deepEqual(b, l)) pick = r;
+      else if (b && deepEqual(b, r)) pick = l;
+      else {
+        const remoteNewer = newer ?? (r.updatedAt ?? '') > (l.updatedAt ?? '');
+        const kept = remoteNewer ? r : l;
+        const { value, clashed } = b
+          ? mergeRecord(b, l, r, remoteNewer, together, lists)
+          : { value: kept, clashed: true };
+        pick = value as T;
+        if (clashed) report(l, remoteNewer ? 'kept-remote' : 'kept-local');
       }
-      // Deleted on the other side after this side's last edit → deleted.
-      const deleted = l ? ctx.deletedRemote.get(id) : ctx.deletedLocal.get(id);
-      const present = l ?? r;
-      if (present && !(l && r) && deleted && deleted > (present.updatedAt ?? '')) pick = undefined;
-    } else {
-      const localChanged = !deepEqual(b, l);
-      const remoteChanged = !deepEqual(b, r);
-      if (!localChanged) pick = r;
-      else if (!remoteChanged || deepEqual(l, r)) pick = l;
-      else if (!l || !r) {
-        // Deleted on one side, edited on the other: keep the edit.
-        pick = l ?? r;
-        const kept = pick;
-        if (kept)
-          ctx.conflicts.push({
-            collection,
-            id,
-            label: label(kept),
-            resolution: 'kept-edit-over-delete',
-          });
-      } else {
-        const remoteNewer = (r.updatedAt ?? '') > (l.updatedAt ?? '');
-        pick = remoteNewer ? r : l;
-        ctx.conflicts.push({
-          collection,
-          id,
-          label: label(l),
-          resolution: remoteNewer ? 'kept-remote' : 'kept-local',
-        });
+    } else if (l || r) {
+      const present = (l ?? r) as T;
+      if (!ctx.hasBase) {
+        // Deleted on the other side after this side's last edit → deleted.
+        const deleted = (l ? ctx.deletedRemote : ctx.deletedLocal).get(id);
+        if (!deleted || deleted <= (present.updatedAt ?? '')) pick = present;
+      } else if (!b) pick = present;
+      else if (!deepEqual(b, present)) {
+        pick = present;
+        report(present, 'kept-edit-over-delete');
       }
     }
     if (pick) {
@@ -130,18 +214,43 @@ function flattenTransactions(doc: Pick<DocModel, 'transactions'>): EntityMap<Tra
   return map;
 }
 
-/** Settings are merged per field (local wins when both changed differently). */
+/**
+ * Settings are merged one by one. They carry no edit time, so when both sides changed the
+ * same one the local value wins; that is reported.
+ */
 function mergeSettings(
   base: DocModel['settings'] | undefined,
   local: DocModel['settings'],
   remote: DocModel['settings'],
-) {
-  const out = { ...local } as Record<string, unknown>;
-  for (const key of Object.keys(remote) as (keyof DocModel['settings'])[]) {
-    const changedLocally = base ? !deepEqual(base[key], local[key]) : false;
-    if (!changedLocally && base && !deepEqual(base[key], remote[key])) out[key] = remote[key];
-  }
-  return out as DocModel['settings'];
+  ctx: Context,
+): DocModel['settings'] {
+  const merge = (b: Fields | undefined, l: Fields, r: Fields, prefix: string): Fields => {
+    const out: Fields = { ...l };
+    for (const [key, value] of Object.entries(r)) {
+      const path = prefix + key;
+      if (path === 'budget') {
+        out[key] = merge(
+          b?.[key] as Fields | undefined,
+          l[key] as Fields,
+          value as Fields,
+          'budget.',
+        );
+      } else if (!deepEqual(l[key], value)) {
+        if (b && deepEqual(b[key], l[key])) out[key] = value;
+        else if (!b || !deepEqual(b[key], value)) {
+          const setting = SETTINGS.find((s) => s.key === path);
+          ctx.conflicts.push({
+            collection: 'settings',
+            id: path,
+            label: `Setting “${setting?.label ?? path}”`,
+            resolution: 'kept-local',
+          });
+        }
+      }
+    }
+    return out;
+  };
+  return merge(base, local, remote, '') as unknown as DocModel['settings'];
 }
 
 export function mergeDocuments(
@@ -161,11 +270,17 @@ export function mergeDocuments(
   const named = (x: { name: string }) => x.name;
 
   const transactions = mergeMap(
-    'transactions',
+    {
+      name: 'transactions',
+      label: (t) => `${t.date} ${t.payee || 'transaction'}`,
+      together: [
+        ['amount', 'splits', 'categoryId', 'transfer'],
+        ['statementId', 'reconciled'],
+      ],
+    },
     b && flattenTransactions(b),
     flattenTransactions(local),
     flattenTransactions(remote),
-    (t) => `${t.date} ${t.payee || 'transaction'}`,
     ctx,
   );
   const buckets: DocModel['transactions'] = {};
@@ -173,42 +288,59 @@ export function mergeDocuments(
 
   const merged: DocModel = {
     meta: { ...local.meta, revision: Math.max(local.meta.revision, remote.meta.revision) },
-    settings: mergeSettings(b?.settings, local.settings, remote.settings),
-    accounts: mergeMap('accounts', b?.accounts, local.accounts, remote.accounts, named, ctx),
+    settings: mergeSettings(b?.settings, local.settings, remote.settings, ctx),
+    accounts: mergeMap(
+      { name: 'accounts', label: named },
+      b?.accounts,
+      local.accounts,
+      remote.accounts,
+      ctx,
+    ),
     categories: mergeMap(
-      'categories',
+      { name: 'categories', label: named, together: [['parentId', 'kind']] },
       b?.categories,
       local.categories,
       remote.categories,
-      named,
       ctx,
     ),
-    tags: mergeMap('tags', b?.tags, local.tags, remote.tags, named, ctx),
+    tags: mergeMap({ name: 'tags', label: named }, b?.tags, local.tags, remote.tags, ctx),
     transactions: buckets,
     balanceSnapshots: mergeMap(
-      'balance updates',
+      {
+        name: 'balance updates',
+        label: (s) => `balance on ${s.date}`,
+        together: [['date', 'balance', 'source']],
+      },
       b?.balanceSnapshots,
       local.balanceSnapshots,
       remote.balanceSnapshots,
-      (s) => `balance on ${s.date}`,
       ctx,
     ),
     statements: mergeMap(
-      'statements',
+      {
+        name: 'statements',
+        label: (s) => `statement ending ${s.endDate}`,
+        together: [
+          ['startDate', 'endDate', 'openingBalance', 'closingBalance'],
+          ['status', 'reconciledAt'],
+        ],
+      },
       b?.statements,
       local.statements,
       remote.statements,
-      (s) => `statement ending ${s.endDate}`,
       ctx,
     ),
     budgets: {
       template: {
         lines: mergeMap(
-          'budget lines',
+          {
+            name: 'budget lines',
+            label: (l) => l.name ?? 'budget line',
+            remoteNewer: remote.budgets.template.updatedAt > local.budgets.template.updatedAt,
+          },
           b?.budgets.template.lines,
           local.budgets.template.lines,
           remote.budgets.template.lines,
-          (l) => l.name ?? 'budget line',
           ctx,
         ),
         updatedAt:
@@ -216,29 +348,30 @@ export function mergeDocuments(
           local.budgets.template.updatedAt,
       },
       periods: mergeMap(
-        'budgets',
+        {
+          name: 'budgets',
+          label: (p) => `${p.cadence} budget ${p.period}`,
+          lists: { lines: { id: 'templateLineId', together: [['base', 'rollover']] } },
+        },
         b?.budgets.periods,
         local.budgets.periods,
         remote.budgets.periods,
-        (p) => `${p.cadence} budget ${p.period}`,
         ctx,
       ),
       custom: mergeMap(
-        'custom budgets',
+        { name: 'custom budgets', label: named, lists: { lines: { id: 'id' } } },
         b?.budgets.custom,
         local.budgets.custom,
         remote.budgets.custom,
-        named,
         ctx,
       ),
     },
     planner: {
       scenarios: mergeMap(
-        'planner scenarios',
+        { name: 'planner scenarios', label: named },
         b?.planner.scenarios,
         local.planner.scenarios,
         remote.planner.scenarios,
-        named,
         ctx,
       ),
     },
@@ -246,29 +379,6 @@ export function mergeDocuments(
       ...new Map([...remote.tombstones, ...local.tombstones].map((t) => [t.id, t])).values(),
     ],
   };
-  repairReferences(merged);
+  repairReferences(merged, { base, local, remote }, ctx.conflicts);
   return { merged, conflicts: ctx.conflicts, fromRemote: ctx.fromRemote };
-}
-
-/**
- * Merging can leave links pointing at records the other device deleted (e.g. one side of a
- * transfer). Repairs the links that would otherwise make the file invalid or misleading.
- */
-function repairReferences(doc: DocModel): void {
-  const all = flattenTransactions(doc);
-  for (const t of Object.values(all)) {
-    const state: { changed: Transaction | null } = { changed: null };
-    const edit = () => (state.changed ??= { ...t });
-    if (t.transfer && all[t.transfer.peerId]?.transfer?.peerId !== t.id)
-      Reflect.deleteProperty(edit(), 'transfer');
-    if (t.statementId && !doc.statements[t.statementId])
-      Reflect.deleteProperty(edit(), 'statementId');
-    if (t.categoryId && !doc.categories[t.categoryId]) Reflect.deleteProperty(edit(), 'categoryId');
-    if (t.tags?.some((id) => !doc.tags[id])) {
-      const tags = t.tags.filter((id) => doc.tags[id]);
-      if (tags.length) edit().tags = tags;
-      else Reflect.deleteProperty(edit(), 'tags');
-    }
-    if (state.changed) putTransaction(doc, state.changed);
-  }
 }

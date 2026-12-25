@@ -1,11 +1,13 @@
 /**
  * Load pipeline for document text:
- *   parse JSON → check format → version check → migrate → validate → integrity check.
+ *   parse JSON → check format → version check → migrate → validate (→ repair → validate again)
+ *   → integrity check.
  * Pure and synchronous so it can run in a Web Worker or in tests.
  */
 import { fileToModel, type DocModel } from '../model';
 import { checkIntegrity, type IntegrityIssue } from './integrity';
 import { runMigrations, type JsonObject, type Migration } from './migrations';
+import { repairDocument } from './repair';
 import type { TransactFile } from './types';
 import { TransactFileSchema } from './current';
 import type { LoadError } from './loadError';
@@ -28,6 +30,8 @@ export type LoadResult =
       /** Migrations applied (plain data, so results can cross the worker boundary). */
       migrated: MigrationInfo[];
       integrityIssues: IntegrityIssue[];
+      /** Values that had to be changed for the file to open (empty when it was valid). */
+      repairs: IntegrityIssue[];
     }
   | { ok: false; error: LoadError };
 
@@ -67,7 +71,16 @@ export function loadRawDocument(raw: unknown): LoadResult {
   }
   const { doc, applied: migrated } = migration;
 
-  const parsed = TransactFileSchema.safeParse(doc);
+  let parsed = TransactFileSchema.safeParse(doc);
+  let repairs: IntegrityIssue[] = [];
+  if (!parsed.success) {
+    const repaired = repairDocument(doc, parsed.error.issues);
+    const retried = TransactFileSchema.safeParse(repaired.doc);
+    if (retried.success) {
+      parsed = retried;
+      repairs = repaired.repairs;
+    }
+  }
   if (!parsed.success) {
     const issues = parsed.error.issues
       .slice(0, MAX_REPORTED_ISSUES)
@@ -82,6 +95,7 @@ export function loadRawDocument(raw: unknown): LoadResult {
     originalVersion: fileVersion,
     migrated: migrated.map(({ from, to, description }) => ({ from, to, description })),
     integrityIssues: checkIntegrity(file),
+    repairs,
   };
 }
 

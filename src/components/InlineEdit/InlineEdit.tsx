@@ -1,6 +1,7 @@
 import { TextInput } from '@mantine/core';
 import { clsx } from 'clsx';
 import { useState } from 'react';
+import { LIMITS } from '@/domain/schema/limits';
 import styles from './InlineEdit.module.scss';
 
 interface InlineEditProps {
@@ -8,11 +9,13 @@ interface InlineEditProps {
   onCommit: (value: string) => void;
   /** Accessible label for the input. */
   label: string;
+  /** Shown in place of an empty value; makes the text clearable. */
+  placeholder?: string;
   className?: string | undefined;
 }
 
 /** Text that turns into an input on click (or Enter); Enter/blur commits, Escape cancels. */
-export function InlineEdit({ value, onCommit, label, className }: InlineEditProps) {
+export function InlineEdit({ value, onCommit, label, placeholder, className }: InlineEditProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
 
@@ -27,14 +30,15 @@ export function InlineEdit({ value, onCommit, label, className }: InlineEditProp
         }}
         title="Click to rename"
       >
-        {value}
+        {value || placeholder}
       </button>
     );
   }
 
   const commit = () => {
     setEditing(false);
-    if (draft.trim() && draft.trim() !== value) onCommit(draft.trim());
+    const text = draft.trim();
+    if ((text || placeholder !== undefined) && text !== value) onCommit(text);
   };
 
   return (
@@ -42,6 +46,7 @@ export function InlineEdit({ value, onCommit, label, className }: InlineEditProp
       autoFocus
       size="xs"
       aria-label={label}
+      maxLength={LIMITS.name}
       value={draft}
       onChange={(e) => {
         setDraft(e.currentTarget.value);

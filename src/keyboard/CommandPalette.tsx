@@ -1,7 +1,7 @@
 import { Modal, TextInput } from '@mantine/core';
 import { IconSearch } from '@tabler/icons-react';
 import { clsx } from 'clsx';
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { KeyBinding } from '@/components/KeyBinding/KeyBinding';
 import { uiStore, useUi } from '@/store/uiStore';
 import { COMMANDS, type CommandId } from './catalog';
@@ -40,6 +40,10 @@ export function CommandPalette() {
 function PaletteBody({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [active, query]);
 
   // Re-render when handlers attach or detach, since that changes what's available.
   useRegistryVersion();
@@ -84,7 +88,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
         classNames={{ root: styles.input }}
         aria-label="Command"
       />
-      <ul className={styles.list} role="listbox">
+      <ul className={styles.list} role="listbox" ref={listRef}>
         {results.length === 0 && <li className={styles.empty}>No matching commands</li>}
         {results.map((c, i) => {
           const [binding] = bindingsFor(c.id);

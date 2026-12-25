@@ -47,6 +47,11 @@ export function comboFromEvent(e: KeyboardEvent): string | null {
   return [...mods, KEY_NAMES[key] ?? key].join('+');
 }
 
+/** Whether pressing a binding types nothing, so it can also work inside text fields. */
+export function worksWhileTyping(binding: string): boolean {
+  return binding.split(' ').every((combo) => /(^|\+)(mod|ctrl|alt)\+|^(shift\+)?f\d+$/.test(combo));
+}
+
 const DISPLAY: Record<string, string> = IS_APPLE
   ? { mod: '⌘', ctrl: '⌃', alt: '⌥', shift: '⇧' }
   : { mod: 'Ctrl', ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift' };

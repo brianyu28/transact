@@ -7,6 +7,7 @@ import { InlineEdit } from '@/components/InlineEdit/InlineEdit';
 import { computeScenario, scenarioSavings } from '@/domain/planner/engine';
 import { needsTaxYearUpdate, planTaxYearUpdate } from '@/domain/planner/taxYearUpdate';
 import { US_TAX_YEARS, usTaxYearFor } from '@/domain/planner/taxYears';
+import { LIMITS } from '@/domain/schema/limits';
 import type { PlannerScenario } from '@/domain/schema/types';
 import { useFormat } from '@/hooks/useFormat';
 import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
@@ -17,11 +18,10 @@ import { ScenarioEditor } from './ScenarioEditor';
 import { ScenarioSummary } from './ScenarioSummary';
 import { TaxYearUpdateDialog } from './TaxYearUpdateDialog';
 import { usePlannerContext } from './usePlannerContext';
+import { MAX_YEAR, MIN_YEAR } from './years';
 import styles from './PlannerPage.module.scss';
 
 const COMPARE = 'compare';
-const MIN_YEAR = 1900;
-const MAX_YEAR = 2200;
 const LATEST_YEAR = (US_TAX_YEARS.at(-1) as { year: number }).year;
 
 /** Plan income: taxes and deductions → take-home pay, compared with the budget. */
@@ -244,7 +244,7 @@ function ScenarioView({ scenario }: { scenario: PlannerScenario }) {
         autosize
         minRows={1}
         maxRows={8}
-        maxLength={10_000}
+        maxLength={LIMITS.note}
         aria-label="Scenario description"
         placeholder="Add a description…"
         defaultValue={scenario.description ?? ''}

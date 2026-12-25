@@ -18,7 +18,10 @@ export function dismissToast(id: number): void {
   toastStore.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 }
 
-export function toast(message: string, options: Partial<Omit<Toast, 'id' | 'message'>> = {}): void {
+export function toast(
+  message: string,
+  options: Partial<Omit<Toast, 'id' | 'message'>> = {},
+): number {
   const t: Toast = {
     id: nextId++,
     message,
@@ -30,6 +33,18 @@ export function toast(message: string, options: Partial<Omit<Toast, 'id' | 'mess
   setTimeout(() => {
     dismissToast(t.id);
   }, DURATION_MS);
+  return t.id;
+}
+
+/** Removes a toast's button once it no longer applies. */
+export function removeToastAction(id: number): void {
+  toastStore.setState((s) => ({
+    toasts: s.toasts.map((t) => {
+      if (t.id !== id) return t;
+      const { message, kind } = t;
+      return { id, message, kind };
+    }),
+  }));
 }
 
 export function useToasts(): Toast[] {

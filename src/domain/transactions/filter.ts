@@ -13,7 +13,8 @@
  *   coffee                                   (free text: payee or note contains)
  *
  * Any term can be negated with a leading "-" (e.g. -tag:reimbursable). Terms are ANDed;
- * a name that matches several accounts/categories/tags matches any of them.
+ * a name that matches several accounts/categories/tags matches any of them. A quote inside
+ * quotes is written twice.
  */
 import {
   addDays,
@@ -56,14 +57,15 @@ const KEYS: Record<string, TermKind> = {
   budget: 'budget',
 };
 
-const TERM_RE = /(-?)(?:([a-z]+):)?("([^"]*)"?|\S+)/gi;
+const TERM_RE = /(-?)(?:([a-z]+):)?("((?:[^"]|"")*)"?|\S+)/gi;
 const DATE_RE = /^(\d{4}(?:-\d{2}(?:-\d{2})?)?)?(\.\.)?(\d{4}(?:-\d{2}(?:-\d{2})?)?)?$/;
 const AMOUNT_RE = /^(>=|<=|>|<|=)\s*(.+)$/;
 
 export function parseQuery(query: string): Term[] {
   const terms: Term[] = [];
   for (const m of query.matchAll(TERM_RE)) {
-    const [raw, neg, key, token = '', quoted] = m;
+    const [raw, neg, key, token = '', inQuotes] = m;
+    const quoted = inQuotes?.replace(/""/g, '"');
     const value = quoted ?? token;
     const negated = neg === '-';
     const keyKind = key ? KEYS[key.toLowerCase()] : undefined;
@@ -82,6 +84,10 @@ export function parseQuery(query: string): Term[] {
   }
   return terms;
 }
+
+/** A name as a term's value, quoted when it has to be. */
+export const quoteValue = (name: string): string =>
+  /^[\w-]+$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
 
 export interface CompiledFilter {
   /** Matches a transaction (all terms ANDed). */
@@ -104,6 +110,32 @@ function resolveNames<T extends { id: Id; name: string }>(items: readonly T[], q
   const prefix = items.filter((i) => i.name.toLowerCase().startsWith(q));
   if (prefix.length) return prefix;
   return items.filter((i) => i.name.toLowerCase().includes(q));
+}
+
+type BudgetDoc = Pick<DocModel, 'budgets' | 'categories'>;
+
+/**
+ * Every name of every budget line (by its defaults id, shared by all periods, which can
+ * each name it differently) and custom budget.
+ */
+function budgetNames(doc: BudgetDoc): { id: Id; name: string }[] {
+  const { template, periods, custom } = doc.budgets;
+  return [
+    ...Object.values(template.lines).map((l) => ({ id: l.id, name: lineLabel(doc, l) })),
+    ...Object.values(periods).flatMap((p) =>
+      p.lines.map((l) => ({ id: l.templateLineId, name: lineLabel(doc, l) })),
+    ),
+    ...Object.values(custom).map((b) => ({ id: b.id, name: b.name })),
+  ];
+}
+
+const UNBUDGETED = ['unbudgeted', 'none'];
+
+/** The term for one budget line or custom budget: its name, or its id if others share that. */
+export function budgetTerm(doc: BudgetDoc, id: Id, name: string): string {
+  const matches = resolveNames(budgetNames(doc), name);
+  const clear = matches.every((m) => m.id === id) && !UNBUDGETED.includes(name.toLowerCase());
+  return `budget:${quoteValue(clear && matches.length > 0 ? name : id)}`;
 }
 
 function parseDateTerm(value: string, today: ISODate): { from: ISODate; to: ISODate } | null {
@@ -138,16 +170,16 @@ function parseDateTerm(value: string, today: ISODate): { from: ISODate; to: ISOD
   return { from, to };
 }
 
-function parseAmountTerm(value: string): ((abs: Cents) => boolean) | null {
+function parseAmountTerm(value: string, locale: string): ((abs: Cents) => boolean) | null {
   const range = /^(.+)\.\.(.+)$/.exec(value);
   if (range) {
-    const lo = parseMoney(range[1] ?? '');
-    const hi = parseMoney(range[2] ?? '');
+    const lo = parseMoney(range[1] ?? '', locale);
+    const hi = parseMoney(range[2] ?? '', locale);
     return lo === null || hi === null ? null : (abs) => abs >= lo && abs <= hi;
   }
   const m = AMOUNT_RE.exec(value);
   const op = m ? m[1] : '=';
-  const cents = parseMoney(m ? (m[2] ?? '') : value);
+  const cents = parseMoney(m ? (m[2] ?? '') : value, locale);
   if (cents === null) return null;
   const n = Math.abs(cents);
   switch (op) {
@@ -248,7 +280,7 @@ export function compileFilter(
         break;
       }
       case 'amount': {
-        const test = parseAmountTerm(v);
+        const test = parseAmountTerm(v, doc.settings?.locale ?? 'en-US');
         if (test) pred = (t) => test(Math.abs(t.amount));
         break;
       }
@@ -257,31 +289,17 @@ export function compileFilter(
         if (!budgets || !settings || !transactions) break;
         const budgetDoc = { budgets, settings, transactions, categories: doc.categories };
         const resolve = createBudgetResolver(budgetDoc);
-        if (['unbudgeted', 'none'].includes(v.toLowerCase())) {
+        if (UNBUDGETED.includes(v.toLowerCase())) {
           pred = (t) => resolve(t).some((r) => r.kind === 'unbudgeted');
           break;
         }
-        // Budget lines (by their defaults id, shared by every period) and custom budgets.
-        const named = new Map<Id, string>();
-        for (const l of Object.values(budgets.template.lines))
-          named.set(l.id, lineLabel(budgetDoc, l));
-        for (const p of Object.values(budgets.periods)) {
-          for (const l of p.lines)
-            if (!named.has(l.templateLineId)) named.set(l.templateLineId, lineLabel(budgetDoc, l));
-        }
-        const lineIds = new Set(
-          resolveNames(
-            [...named].map(([id, name]) => ({ id, name })),
-            v,
-          ).map((x) => x.id),
-        );
-        const customIds = new Set(resolveNames(Object.values(budgets.custom), v).map((b) => b.id));
-        if (lineIds.size === 0 && customIds.size === 0) break;
+        const names = budgetNames(budgetDoc);
+        const byId = names.filter((n) => n.id === v);
+        const ids = new Set((byId.length ? byId : resolveNames(names, v)).map((n) => n.id));
+        if (ids.size === 0) break;
         pred = (t) =>
           resolve(t).some(
-            (r) =>
-              (r.kind === 'line' && lineIds.has(r.lineId)) ||
-              (r.kind === 'custom' && customIds.has(r.budgetId)),
+            (r) => r.kind !== 'unbudgeted' && ids.has(r.kind === 'line' ? r.lineId : r.budgetId),
           );
         break;
       }

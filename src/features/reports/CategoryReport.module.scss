@@ -10,6 +10,14 @@
   td:nth-child(2) {
     width: 40%;
   }
+
+  // No room for the bars; the numbers say the same.
+  @include phone {
+    th:nth-child(2),
+    td:nth-child(2) {
+      display: none;
+    }
+  }
 }
 
 .barCell {

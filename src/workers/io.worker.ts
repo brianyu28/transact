@@ -2,11 +2,14 @@
  * Runs the expensive parts of loading and saving (JSON parse/stringify, migration,
  * validation) off the main thread so the UI stays responsive with large files.
  */
-import { decodeDocument, encodeDocument, peekHeader } from '@/persistence/codec';
+import { decodeDocument, encodeForStorage, peekHeader } from '@/persistence/codec';
 import type { IoRequest, IoResponse } from '@/persistence/io';
 
 self.onmessage = (event: MessageEvent<IoRequest>) => {
-  const req = event.data;
+  void handle(event.data);
+};
+
+async function handle(req: IoRequest): Promise<void> {
   let res: IoResponse;
   const transfer: Transferable[] = [];
   try {
@@ -15,7 +18,7 @@ self.onmessage = (event: MessageEvent<IoRequest>) => {
         res = { id: req.id, ok: true, result: decodeDocument(req.bytes) };
         break;
       case 'encode': {
-        const bytes = encodeDocument(req.model);
+        const bytes = await encodeForStorage(req.model, req.options);
         transfer.push(bytes.buffer);
         res = { id: req.id, ok: true, result: bytes };
         break;
@@ -37,4 +40,4 @@ self.onmessage = (event: MessageEvent<IoRequest>) => {
       message: `Couldn’t return the result: ${err instanceof Error ? err.message : String(err)}`,
     } satisfies IoResponse);
   }
-};
+}

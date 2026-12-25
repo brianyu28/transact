@@ -1,6 +1,7 @@
 import { Button, Group, Modal, Text } from '@mantine/core';
 import { useState, type ReactNode } from 'react';
 import { docStore, selectIsDirty } from '@/store/docStore';
+import { commitPendingEdits } from '@/store/pendingEdits';
 import { session } from '@/store/sessionStore';
 
 /**
@@ -11,7 +12,8 @@ export function useDiscardGuard(): [(action: () => unknown) => void, ReactNode] 
   const [pending, setPending] = useState<(() => unknown) | null>(null);
 
   const guard = (action: () => unknown) => {
-    if (selectIsDirty(docStore.getState())) setPending(() => action);
+    const committed = commitPendingEdits();
+    if (!committed || selectIsDirty(docStore.getState())) setPending(() => action);
     else void action();
   };
 
@@ -23,7 +25,8 @@ export function useDiscardGuard(): [(action: () => unknown) => void, ReactNode] 
     close();
     if (saveFirst) {
       await session.save();
-      if (selectIsDirty(docStore.getState())) return; // save cancelled or failed
+      // The save was cancelled or failed, or something typed can't be saved.
+      if (!commitPendingEdits() || selectIsDirty(docStore.getState())) return;
     }
     await action?.();
   };

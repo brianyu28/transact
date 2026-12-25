@@ -1,7 +1,14 @@
 import { original, type Draft } from 'immer';
 import { getTransaction, iterateTransactions, type DocModel } from '../model';
 import type { BudgetTarget, Category, CategoryKind, Id } from '../schema/types';
-import { applyChanges, CommandError, defineCommand, required, tombstone } from './define';
+import {
+  applyChanges,
+  checkName,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+} from './define';
 
 function siblingsOf(draft: Draft<DocModel>, parentId: Id | null): Draft<Category>[] {
   return Object.values(draft.categories)
@@ -19,7 +26,7 @@ export const createCategory = defineCommand<
     const siblings = siblingsOf(draft, parentId);
     const category: Category = {
       id: newId('category'),
-      name: name.trim(),
+      name: checkName(name, 'Category name'),
       parentId,
       order: Math.max(-1, ...siblings.map((c) => c.order)) + 1,
       updatedAt: now,
@@ -38,7 +45,7 @@ export const updateCategory = defineCommand<{
   run(draft, { id, changes }, { now }) {
     const category = required(draft.categories[id], 'Category');
     applyChanges(category, {
-      ...(changes.name !== undefined ? { name: changes.name.trim() } : {}),
+      ...(changes.name !== undefined ? { name: checkName(changes.name, 'Category name') } : {}),
       ...('archived' in changes ? { archived: changes.archived } : {}),
       // Kind lives on top-level categories only; 'expense' is the default (omitted).
       ...(changes.kind !== undefined && category.parentId === null
@@ -67,6 +74,17 @@ export const reorderCategories = defineCommand<{ parentId: Id | null; ids: reado
   },
 });
 
+/** The kind a category gets from its top-level ancestor. */
+function inheritedKind(draft: Draft<DocModel>, category: Category): CategoryKind {
+  let top = category;
+  while (top.parentId !== null) {
+    const parent = draft.categories[top.parentId];
+    if (!parent) break;
+    top = parent;
+  }
+  return top.kind ?? 'expense';
+}
+
 /** Moves a category under a new parent (null = top level), placing it last. */
 export const setCategoryParent = defineCommand<{ id: Id; parentId: Id | null }>({
   label: 'Move category',
@@ -84,6 +102,8 @@ export const setCategoryParent = defineCommand<{ id: Id; parentId: Id | null }>(
       }
     }
     if (category.parentId === parentId) return;
+    // At the top level, what it inherited from its parent has to be stored.
+    if (parentId === null && inheritedKind(draft, category) === 'income') category.kind = 'income';
     category.parentId = parentId;
     category.order =
       Math.max(
@@ -97,18 +117,33 @@ export const setCategoryParent = defineCommand<{ id: Id; parentId: Id | null }>(
   },
 });
 
-function retarget(target: Draft<BudgetTarget>, id: Id, replacement: Id | null): boolean {
-  if (target.kind !== 'categories' || !target.categoryIds.includes(id)) return false;
-  const next = target.categoryIds.filter((c) => c !== id);
-  if (replacement !== null && !next.includes(replacement)) next.push(replacement);
-  target.categoryIds = next;
-  return true;
+/**
+ * Points budget lines that count a category at the ones taking its place, except those
+ * another line already has (the first line would take them over). Returns the lines that
+ * still have a category; `lines` are those of one budget.
+ */
+function retarget<T extends { target: BudgetTarget }>(
+  lines: readonly T[],
+  id: Id,
+  replacements: readonly Id[],
+): T[] {
+  const taken = new Set(
+    lines.flatMap((l) => (l.target.kind === 'categories' ? l.target.categoryIds : [])),
+  );
+  return lines.filter(({ target }) => {
+    if (target.kind !== 'categories' || !target.categoryIds.includes(id)) return true;
+    target.categoryIds = target.categoryIds.flatMap((c) =>
+      c === id ? replacements.filter((r) => !taken.has(r)) : [c],
+    );
+    for (const c of target.categoryIds) taken.add(c);
+    return target.categoryIds.length > 0;
+  });
 }
 
 /**
  * Deletes a category. Its subcategories move up to its parent; transactions (and splits)
  * that used it are reassigned to `reassignTo` or left uncategorized; budget lines that
- * targeted it are retargeted (and removed if nothing is left).
+ * targeted it follow both (and are removed if nothing is left).
  */
 export const deleteCategory = defineCommand<{ id: Id; reassignTo: Id | null }>({
   label: 'Delete category',
@@ -117,8 +152,10 @@ export const deleteCategory = defineCommand<{ id: Id; reassignTo: Id | null }>({
     if (reassignTo === id) throw new CommandError('Choose a different category.');
     if (reassignTo !== null) required(draft.categories[reassignTo], 'Replacement category');
 
-    for (const child of siblingsOf(draft, id)) {
+    const children = siblingsOf(draft, id);
+    for (const child of children) {
       child.parentId = category.parentId;
+      if (category.parentId === null && category.kind === 'income') child.kind = 'income';
       child.updatedAt = now;
     }
 
@@ -137,27 +174,22 @@ export const deleteCategory = defineCommand<{ id: Id; reassignTo: Id | null }>({
       t.updatedAt = now;
     }
 
-    const lines = draft.budgets.template.lines;
-    for (const line of Object.values(lines)) {
-      if (
-        retarget(line.target, id, reassignTo) &&
-        line.target.kind === 'categories' &&
-        line.target.categoryIds.length === 0
-      ) {
-        Reflect.deleteProperty(lines, line.id);
-      }
+    const replacements = [
+      ...children.map((c) => c.id),
+      ...(reassignTo === null ? [] : [reassignTo]),
+    ];
+    const { template, periods, custom } = draft.budgets;
+    for (const cadence of ['monthly', 'annual'] as const) {
+      const lines = Object.values(template.lines).filter((l) => l.cadence === cadence);
+      const kept = new Set(retarget(lines, id, replacements));
+      for (const line of lines)
+        if (!kept.has(line)) Reflect.deleteProperty(template.lines, line.id);
     }
-    for (const period of Object.values(draft.budgets.periods)) {
-      for (const line of period.lines) retarget(line.target, id, reassignTo);
-      period.lines = period.lines.filter(
-        (l) => l.target.kind !== 'categories' || l.target.categoryIds.length > 0,
-      );
-    }
-    for (const custom of Object.values(draft.budgets.custom)) {
-      for (const line of custom.lines) retarget(line.target, id, reassignTo);
-      custom.lines = custom.lines.filter(
-        (l) => l.target.kind !== 'categories' || l.target.categoryIds.length > 0,
-      );
+    for (const budget of [...Object.values(periods), ...Object.values(custom)]) {
+      const lines: Draft<{ target: BudgetTarget }>[] = budget.lines;
+      const kept = new Set(retarget(lines, id, replacements));
+      if (kept.size < lines.length)
+        lines.splice(0, lines.length, ...lines.filter((l) => kept.has(l)));
     }
 
     Reflect.deleteProperty(draft.categories, id);

@@ -19,11 +19,29 @@ describe('parseMoney', () => {
     ['-0', 0],
     ['19.999', 2000],
   ])('parses %j as %d', (input, expected) => {
-    expect(parseMoney(input)).toBe(expected);
+    expect(parseMoney(input, 'en-US')).toBe(expected);
+  });
+
+  it.each([
+    ['12,50', 1250, 1250],
+    ['1.234,56', 123456, 123456],
+    ['1,234.56', 123456, 123456],
+    ['-1234,56', -123456, -123456],
+    ['12,50 €', 1250, 1250],
+    ['1\u202f234,56', 123456, 123456],
+    ['1.234.567', 123456700, 123456700],
+    ['USD 12.30', 1230, 1230],
+    ['1.234', 123, 123400],
+    ['1,234', 123400, 123],
+    ['12.34.56', null, null],
+    ['1,2345', null, 123],
+  ])('reads %j as %d in US and %d in German format', (input, us, german) => {
+    expect(parseMoney(input, 'en-US')).toBe(us);
+    expect(parseMoney(input, 'de-DE')).toBe(german);
   });
 
   it.each(['', 'abc', '1.2.3', '$', '-', '.', '1e5', '12-'])('rejects %j', (input) => {
-    expect(parseMoney(input)).toBeNull();
+    expect(parseMoney(input, 'en-US')).toBeNull();
   });
 });
 
@@ -34,13 +52,14 @@ describe('centsToInput', () => {
     [123456, '1234.56'],
     [-1230, '-12.30'],
   ])('formats %d as %s', (cents, expected) => {
-    expect(centsToInput(cents)).toBe(expected);
+    expect(centsToInput(cents, 'en-US')).toBe(expected);
   });
 
-  it('round-trips through parseMoney', () => {
-    for (const c of [0, 1, -1, 99, 100, -123456, 987654321]) {
-      expect(parseMoney(centsToInput(c))).toBe(c);
-    }
+  it('round-trips through parseMoney in every offered number format', () => {
+    expect(centsToInput(-123456, 'de-DE')).toBe('-1234,56');
+    for (const locale of ['en-US', 'en-GB', 'de-DE', 'fr-FR'])
+      for (const c of [0, 1, -1, 99, 100, 100000, -123456, 987654321])
+        expect(parseMoney(centsToInput(c, locale), locale)).toBe(c);
   });
 });
 

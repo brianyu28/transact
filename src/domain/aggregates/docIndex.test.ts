@@ -8,22 +8,10 @@ import {
   removeTransaction,
 } from '../model';
 import type { Transaction } from '../schema/types';
+import { indexContents } from '@/test/indexContents';
 import { DocIndex, idFromKey, sortKey } from './docIndex';
 
 const doc = generateDemoDocument({ endDate: '2026-06-30', years: 1, appVersion: 'test', seed: 9 });
-
-/** Compares two indexes structurally. */
-function snapshot(index: DocIndex) {
-  const sortMap = <V>(m: Map<string, V>) => [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
-  return {
-    byDate: index.byDate,
-    byAccount: sortMap(index.byAccount),
-    categoryByMonth: sortMap(index.categoryByMonth).map(([k, v]) => [k, sortMap(v)]),
-    accountDailyDelta: sortMap(index.accountDailyDelta).map(([k, v]) => [k, sortMap(v)]),
-    unreconciled: sortMap(index.unreconciled).map(([k, v]) => [k, [...v].sort()]),
-    byStatement: sortMap(index.byStatement).map(([k, v]) => [k, [...v].sort()]),
-  };
-}
 
 describe('DocIndex', () => {
   it('keeps keys sorted by date', () => {
@@ -58,7 +46,13 @@ describe('DocIndex', () => {
     putTransaction(working, created);
     index.update(undefined, created);
 
-    expect(snapshot(index)).toEqual(snapshot(DocIndex.build(working)));
+    // An edit that keeps its place.
+    const other = getTransaction(working, ids[30]!)!;
+    const excluded: Transaction = { ...other, excluded: true, reconciled: true };
+    putTransaction(working, excluded);
+    index.update(other, excluded);
+
+    expect(indexContents(index)).toEqual(indexContents(DocIndex.build(working)));
   });
 
   it('queries ids within a date range', () => {

@@ -2,6 +2,7 @@
 import type { Draft } from 'immer';
 import { normalizePlan } from '../budgets/plan';
 import type { DocModel } from '../model';
+import { LIMITS } from '../schema/limits';
 import type {
   BudgetPeriod,
   BudgetTarget,
@@ -16,12 +17,25 @@ import type {
 } from '../schema/types';
 import {
   applyChanges,
+  checkDate,
+  checkNote,
+  checkText,
   CommandError,
   defineCommand,
   required,
   tombstone,
   type CommandContext,
 } from './define';
+import { resolveTagNames } from './tags';
+
+/** A line's own name, or undefined to show its categories instead. */
+const checkLineName = (name: string | undefined) =>
+  checkText(name ?? '', 'The line’s name', LIMITS.name) || undefined;
+
+function checkPlan(items: readonly PlanItem[]): PlanItem[] | undefined {
+  for (const item of items) checkText(item.label, 'The plan item’s name', LIMITS.name);
+  return normalizePlan(items);
+}
 
 function validateTarget(draft: Draft<DocModel>, target: BudgetTarget) {
   if (target.kind === 'categories') {
@@ -69,7 +83,7 @@ export const createTemplateLine = defineCommand<
       rolloverPolicy: input.rolloverPolicy ?? draft.settings.budget.defaultRolloverPolicy,
       order: Math.max(-1, ...siblings.map((l) => l.order)) + 1,
     };
-    applyChanges(line, { name: input.name?.trim() || undefined });
+    applyChanges(line, { name: checkLineName(input.name) });
     draft.budgets.template.lines[line.id] = line;
     draft.budgets.template.updatedAt = now;
     return line.id;
@@ -95,9 +109,9 @@ export const updateTemplateLine = defineCommand<{
       ...(changes.target ? { target: changes.target } : {}),
       ...(changes.defaultAmount !== undefined ? { defaultAmount: changes.defaultAmount } : {}),
       ...(changes.rolloverPolicy ? { rolloverPolicy: changes.rolloverPolicy } : {}),
-      ...(changes.name !== undefined ? { name: changes.name.trim() || undefined } : {}),
-      ...(changes.note !== undefined ? { note: changes.note.trim() || undefined } : {}),
-      ...(changes.plan !== undefined ? { plan: normalizePlan(changes.plan) } : {}),
+      ...(changes.name !== undefined ? { name: checkLineName(changes.name) } : {}),
+      ...(changes.note !== undefined ? { note: checkNote(changes.note) } : {}),
+      ...(changes.plan !== undefined ? { plan: checkPlan(changes.plan) } : {}),
     });
     draft.budgets.template.updatedAt = now;
   },
@@ -212,10 +226,10 @@ export const setPeriodLine = defineCommand<{
     if (!line) return;
     if (changes.base !== undefined) line.base = changes.base;
     if (changes.rollover !== undefined) line.rollover = changes.rollover;
-    if (changes.note !== undefined) applyChanges(line, { note: changes.note.trim() || undefined });
-    if (changes.plan !== undefined) applyChanges(line, { plan: normalizePlan(changes.plan) });
+    if (changes.note !== undefined) applyChanges(line, { note: checkNote(changes.note) });
+    if (changes.plan !== undefined) applyChanges(line, { plan: checkPlan(changes.plan) });
     if (changes.target && line.target.kind === 'categories') line.target = changes.target;
-    if (changes.name !== undefined) applyChanges(line, { name: changes.name.trim() || undefined });
+    if (changes.name !== undefined) applyChanges(line, { name: checkLineName(changes.name) });
     period.updatedAt = now;
   },
 });
@@ -244,7 +258,7 @@ export const addPeriodLine = defineCommand<
       base,
       rollover: 0,
     };
-    applyChanges(line, { name: name?.trim() || undefined });
+    applyChanges(line, { name: checkLineName(name) });
     period.lines.push(line);
     period.updatedAt = now;
     return line.templateLineId;
@@ -286,48 +300,33 @@ export interface CustomBudgetInput {
   }[];
 }
 
-function resolveTags(draft: Draft<DocModel>, names: readonly string[], ctx: CommandContext): Id[] {
-  const byName = new Map(Object.values(draft.tags).map((t) => [t.name.toLowerCase(), t.id]));
-  const ids: Id[] = [];
-  for (const raw of names) {
-    const name = raw.trim();
-    if (!name) continue;
-    let id = byName.get(name.toLowerCase());
-    if (!id) {
-      id = ctx.newId('tag');
-      draft.tags[id] = { id, name, updatedAt: ctx.now };
-      byName.set(name.toLowerCase(), id);
-    }
-    if (!ids.includes(id)) ids.push(id);
-  }
-  return ids;
-}
-
 function buildCustom(
   draft: Draft<DocModel>,
   input: CustomBudgetInput,
   ctx: CommandContext,
 ): Omit<CustomBudget, 'id' | 'priority' | 'updatedAt'> {
   if (!input.name.trim()) throw new CommandError('Give the budget a name.');
-  const tags = resolveTags(draft, input.tagNames, ctx);
+  const tags = resolveTagNames(draft, input.tagNames, ctx);
   if (tags.length === 0)
     throw new CommandError(
       'Choose at least one tag; transactions with it count toward this budget.',
     );
   for (const l of input.lines) validateTarget(draft, l.target);
   const { start, end } = input.dateRange ?? {};
+  if (start) checkDate(start);
+  if (end) checkDate(end);
   if (start && end && end < start) throw new CommandError('The end date is before the start date.');
   const budget: Omit<CustomBudget, 'id' | 'priority' | 'updatedAt'> = {
-    name: input.name.trim(),
+    name: checkText(input.name, 'The budget’s name', LIMITS.name),
     match: { tags, mode: input.mode },
     lines: input.lines.map((l) => {
       const line: CustomBudget['lines'][number] = {
         id: l.id ?? ctx.newId('budgetLine'),
-        name: l.name.trim(),
+        name: checkLineName(l.name) ?? '',
         target: l.target,
         amount: l.amount,
       };
-      applyChanges(line, { plan: normalizePlan(l.plan ?? []) });
+      applyChanges(line, { plan: checkPlan(l.plan ?? []) });
       return line;
     }),
   };

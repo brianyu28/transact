@@ -1,9 +1,19 @@
 /** Statements and reconciliation. */
-import { original } from 'immer';
+import { original, type Draft } from 'immer';
 import { addDays } from '@/lib/date';
 import { getTransaction, iterateTransactions, putTransaction, type DocModel } from '../model';
-import type { Cents, ISODate, Id, Statement, Transaction } from '../schema/types';
-import { applyChanges, CommandError, defineCommand, required, tombstone } from './define';
+import type { BalanceSnapshot, Cents, ISODate, Id, Statement, Transaction } from '../schema/types';
+import { balanceAfterStatement } from '../statements/reconcile';
+import {
+  applyChanges,
+  checkDate,
+  checkNote,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+  type CommandContext,
+} from './define';
 
 export interface StatementInput {
   accountId: Id;
@@ -15,6 +25,8 @@ export interface StatementInput {
 }
 
 function validate(input: Pick<StatementInput, 'startDate' | 'endDate'>) {
+  checkDate(input.startDate);
+  checkDate(input.endDate);
   if (input.endDate < input.startDate)
     throw new CommandError('The statement ends before it starts.');
 }
@@ -34,7 +46,7 @@ export const createStatement = defineCommand<StatementInput, Id>({
       status: 'open',
       updatedAt: now,
     };
-    applyChanges(statement, { note: input.note?.trim() || undefined });
+    applyChanges(statement, { note: checkNote(input.note) });
     draft.statements[statement.id] = statement;
     return statement.id;
   },
@@ -49,6 +61,12 @@ export const updateStatement = defineCommand<{
   label: 'Edit statement',
   run(draft, { id, changes }, { now }) {
     const s = required(draft.statements[id], 'Statement');
+    if (
+      (['startDate', 'endDate', 'openingBalance', 'closingBalance'] as const).some(
+        (key) => changes[key] !== undefined && changes[key] !== s[key],
+      )
+    )
+      reopen(draft, id, now);
     validate({
       startDate: changes.startDate ?? s.startDate,
       endDate: changes.endDate ?? s.endDate,
@@ -58,13 +76,16 @@ export const updateStatement = defineCommand<{
       ...(changes.endDate !== undefined ? { endDate: changes.endDate } : {}),
       ...(changes.openingBalance !== undefined ? { openingBalance: changes.openingBalance } : {}),
       ...(changes.closingBalance !== undefined ? { closingBalance: changes.closingBalance } : {}),
-      ...(changes.note !== undefined ? { note: changes.note.trim() || undefined } : {}),
+      ...(changes.note !== undefined ? { note: checkNote(changes.note) } : {}),
     });
     s.updatedAt = now;
   },
 });
 
-/** Checks transactions on (or off) a statement. Progress is saved as you go. */
+/**
+ * Checks transactions on (or off) a statement. Progress is saved as you go. Changing what a
+ * finished statement holds reopens it.
+ */
 export const setStatementMembership = defineCommand<{
   statementId: Id;
   ids: readonly Id[];
@@ -81,9 +102,11 @@ export const setStatementMembership = defineCommand<{
         if (t.statementId !== undefined && t.statementId !== statementId) {
           throw new CommandError('That transaction is already on another statement.');
         }
+        if (t.statementId === statementId) continue;
+        reopen(draft, statementId, now);
         t.statementId = statementId;
-        if (statement.status === 'reconciled') t.reconciled = true;
       } else if (t.statementId === statementId) {
+        reopen(draft, statementId, now);
         Reflect.deleteProperty(t, 'statementId');
         Reflect.deleteProperty(t, 'reconciled');
       }
@@ -98,9 +121,61 @@ function membersOf(draft: DocModel, statementId: Id): Id[] {
   return ids;
 }
 
+/** The balance update recorded for a statement or, with `any`, whichever has its date. */
+function recordedBalance(
+  draft: Draft<DocModel>,
+  statement: Statement,
+  any = false,
+): BalanceSnapshot | undefined {
+  const date = addDays(statement.endDate, 1);
+  return Object.values(draft.balanceSnapshots).find(
+    (s) =>
+      s.accountId === statement.accountId && s.date === date && (any || s.source === 'statement'),
+  );
+}
+
+function removeRecordedBalance(draft: Draft<DocModel>, statement: Statement, now: string) {
+  const recorded = recordedBalance(draft, statement);
+  if (!recorded) return;
+  Reflect.deleteProperty(draft.balanceSnapshots, recorded.id);
+  tombstone(draft, recorded.id, now);
+}
+
+/** Takes back everything finishing a statement did. Does nothing to an open statement. */
+function reopen(draft: Draft<DocModel>, id: Id, now: CommandContext['now']) {
+  const statement = draft.statements[id];
+  if (statement?.status !== 'reconciled') return;
+  for (const txnId of membersOf(original<DocModel>(draft), id)) {
+    const t = getTransaction(draft, txnId);
+    if (t?.reconciled) {
+      Reflect.deleteProperty(t, 'reconciled');
+      t.updatedAt = now;
+    }
+  }
+  removeRecordedBalance(draft, statement, now);
+  statement.status = 'open';
+  Reflect.deleteProperty(statement, 'reconciledAt');
+  statement.updatedAt = now;
+}
+
+/**
+ * Reopens the finished statement `t` is on, if there is one, before a change that makes
+ * the statement's balance wrong.
+ */
+export function reopenStatementOf(draft: Draft<DocModel>, t: Transaction, now: string) {
+  if (t.statementId !== undefined) reopen(draft, t.statementId, now);
+}
+
+/** Takes a transaction that is moving to another account off its statement. */
+export function leaveStatement(draft: Draft<DocModel>, t: Draft<Transaction>, now: string) {
+  reopenStatementOf(draft, t, now);
+  Reflect.deleteProperty(t, 'statementId');
+  Reflect.deleteProperty(t, 'reconciled');
+}
+
 /**
  * Finishes a statement: its transactions become reconciled. Optionally records the
- * closing balance as a balance update at the start of the day after the statement ends.
+ * account's balance as a balance update at the start of the day after the statement ends.
  */
 export const finishStatement = defineCommand<{ id: Id; recordBalance: boolean }>({
   label: 'Finish reconciling',
@@ -118,12 +193,10 @@ export const finishStatement = defineCommand<{ id: Id; recordBalance: boolean }>
     statement.reconciledAt = now;
     statement.updatedAt = now;
     if (recordBalance) {
-      const date = addDays(statement.endDate, 1);
-      const existing = Object.values(draft.balanceSnapshots).find(
-        (s) => s.accountId === statement.accountId && s.date === date,
-      );
+      const balance = balanceAfterStatement(base, statement);
+      const existing = recordedBalance(draft, statement, true);
       if (existing) {
-        existing.balance = statement.closingBalance;
+        existing.balance = balance;
         existing.source = 'statement';
         existing.updatedAt = now;
       } else {
@@ -131,8 +204,8 @@ export const finishStatement = defineCommand<{ id: Id; recordBalance: boolean }>
         draft.balanceSnapshots[snapshotId] = {
           id: snapshotId,
           accountId: statement.accountId,
-          date,
-          balance: statement.closingBalance,
+          date: addDays(statement.endDate, 1),
+          balance,
           source: 'statement',
           updatedAt: now,
         };
@@ -145,17 +218,8 @@ export const finishStatement = defineCommand<{ id: Id; recordBalance: boolean }>
 export const reopenStatement = defineCommand<{ id: Id }>({
   label: 'Reopen statement',
   run(draft, { id }, { now }) {
-    const statement = required(draft.statements[id], 'Statement');
-    for (const txnId of membersOf(original(draft), id)) {
-      const t = getTransaction(draft, txnId);
-      if (t?.reconciled) {
-        Reflect.deleteProperty(t, 'reconciled');
-        t.updatedAt = now;
-      }
-    }
-    statement.status = 'open';
-    Reflect.deleteProperty(statement, 'reconciledAt');
-    statement.updatedAt = now;
+    required(draft.statements[id], 'Statement');
+    reopen(draft, id, now);
   },
 });
 
@@ -163,7 +227,9 @@ export const reopenStatement = defineCommand<{ id: Id }>({
 export const deleteStatement = defineCommand<{ id: Id }>({
   label: 'Delete statement',
   run(draft, { id }, { now }) {
-    required(draft.statements[id], 'Statement');
+    const statement = required(draft.statements[id], 'Statement');
+    // An open statement has nothing recorded; the balance on its date is another's.
+    if (statement.status === 'reconciled') removeRecordedBalance(draft, statement, now);
     for (const txnId of membersOf(original(draft), id)) {
       const t = getTransaction(draft, txnId);
       if (!t) continue;

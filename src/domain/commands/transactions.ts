@@ -1,14 +1,22 @@
 import type { Draft } from 'immer';
 import { getTransaction, putTransaction, removeTransaction, type DocModel } from '../model';
+import { LIMITS } from '../schema/limits';
 import type { Cents, ISODate, Id, Split, Transaction } from '../schema/types';
 import {
   applyChanges,
+  checkDate,
+  checkNote,
+  checkText,
   CommandError,
   defineCommand,
   required,
   tombstone,
   type CommandContext,
 } from './define';
+import { leaveStatement, reopenStatementOf } from './statements';
+import { resolveTagNames } from './tags';
+
+const checkPayee = (payee: string) => checkText(payee, 'The payee', LIMITS.payee);
 
 export interface NewTransaction {
   accountId: Id;
@@ -65,8 +73,8 @@ function insertTransaction(draft: Draft<DocModel>, input: NewTransaction, ctx: C
   const t: Transaction = {
     id: ctx.newId('transaction'),
     accountId: input.accountId,
-    date: input.date,
-    payee: input.payee.trim(),
+    date: checkDate(input.date),
+    payee: checkPayee(input.payee),
     amount: input.amount,
     createdAt: ctx.now,
     updatedAt: ctx.now,
@@ -74,7 +82,7 @@ function insertTransaction(draft: Draft<DocModel>, input: NewTransaction, ctx: C
   applyChanges(t, {
     categoryId: input.categoryId,
     tags: input.tags,
-    note: input.note?.trim() || undefined,
+    note: checkNote(input.note),
   });
   putTransaction(draft, t);
   if (input.transferAccountId !== undefined) {
@@ -98,14 +106,19 @@ export const createTransaction = defineCommand<NewTransaction, Id>({
 /**
  * Adds many transactions (a CSV import) as one undoable step. `transfers` pairs rows (by
  * position) that are the two sides of one transfer: they're linked to each other rather than
- * each getting a new counterpart. Returns the ids, in row order.
+ * each getting a new counterpart. `links` does the same for a row and a transaction that is
+ * already in the document. Returns the ids, in row order.
  */
 export const importTransactions = defineCommand<
-  { rows: readonly NewTransaction[]; transfers?: readonly (readonly [number, number])[] },
+  {
+    rows: readonly NewTransaction[];
+    transfers?: readonly (readonly [number, number])[];
+    links?: readonly (readonly [number, Id])[];
+  },
   Id[]
 >({
   label: 'Import transactions',
-  run(draft, { rows, transfers = [] }, ctx) {
+  run(draft, { rows, transfers = [], links = [] }, ctx) {
     if (rows.length === 0) throw new CommandError('There are no transactions to import.');
     const used = new Set<number>();
     for (const [a, b] of transfers) {
@@ -131,6 +144,22 @@ export const importTransactions = defineCommand<
       Reflect.deleteProperty(ta, 'categoryId');
       Reflect.deleteProperty(tb, 'categoryId');
     }
+    for (const [row, existingId] of links) {
+      const t = required(getTransaction(draft, ids[row] ?? ''), 'Transaction');
+      const existing = required(getTransaction(draft, existingId), 'Transaction');
+      if (t.transfer || existing.transfer)
+        throw new CommandError('One of these is already a transfer.');
+      if (existing.splits) throw new CommandError('Split transactions can’t be transfers.');
+      if (t.accountId === existing.accountId)
+        throw new CommandError('A transfer needs two different accounts.');
+      if (t.amount !== -existing.amount)
+        throw new CommandError('Transfer sides must have opposite amounts.');
+      t.transfer = { peerId: existing.id };
+      existing.transfer = { peerId: t.id };
+      existing.updatedAt = ctx.now;
+      Reflect.deleteProperty(t, 'categoryId');
+      Reflect.deleteProperty(existing, 'categoryId');
+    }
     return ids;
   },
 });
@@ -146,6 +175,38 @@ type EditableKey =
   | 'note'
   | 'reconciled';
 export type TransactionChanges = { [K in EditableKey]?: Transaction[K] | undefined };
+
+/** Whether changes make the balance of the statement a transaction is on wrong. */
+function changesStatement(
+  draft: Draft<DocModel>,
+  t: Transaction,
+  changes: TransactionChanges,
+): boolean {
+  const end = draft.statements[t.statementId ?? '']?.endDate;
+  if (end === undefined) return false;
+  return (
+    (changes.amount !== undefined && changes.amount !== t.amount) ||
+    (changes.date !== undefined && changes.date > end !== t.date > end) ||
+    ('reconciled' in changes && !changes.reconciled)
+  );
+}
+
+/** Deletes a transaction, reopening the finished statement it was on. */
+function deleteTransaction(draft: Draft<DocModel>, id: Id, now: string) {
+  const t = getTransaction(draft, id);
+  if (!t) return;
+  reopenStatementOf(draft, t, now);
+  removeTransaction(draft, id);
+  tombstone(draft, id, now);
+}
+
+/** Moves the other side of a transfer to another account. */
+function movePeer(draft: Draft<DocModel>, peer: Draft<Transaction>, accountId: Id, now: string) {
+  if (peer.accountId === accountId) return;
+  leaveStatement(draft, peer, now);
+  peer.accountId = accountId;
+  peer.updatedAt = now;
+}
 
 function applyTransactionChanges(
   draft: Draft<DocModel>,
@@ -165,14 +226,19 @@ function applyTransactionChanges(
   if (peer && changes.accountId === peer.accountId) {
     throw new CommandError('A transfer needs two different accounts.');
   }
+  if (changesStatement(draft, t, changes)) reopenStatementOf(draft, t, now);
+  if (changes.accountId !== undefined && changes.accountId !== t.accountId)
+    leaveStatement(draft, t, now);
   applyChanges(t, {
     ...changes,
-    ...(changes.payee !== undefined ? { payee: changes.payee.trim() } : {}),
-    ...('note' in changes ? { note: changes.note?.trim() || undefined } : {}),
+    ...(changes.date !== undefined ? { date: checkDate(changes.date) } : {}),
+    ...(changes.payee !== undefined ? { payee: checkPayee(changes.payee) } : {}),
+    ...('note' in changes ? { note: checkNote(changes.note) } : {}),
   });
   t.updatedAt = now;
   // The two sides of a transfer always move the same amount.
   if (peer && changes.amount !== undefined && peer.amount !== -changes.amount) {
+    reopenStatementOf(draft, peer, now);
     peer.amount = -changes.amount;
     peer.updatedAt = now;
   }
@@ -210,23 +276,12 @@ export const updateTransactions = defineCommand<
   number
 >({
   label: 'Edit transactions',
-  run(draft, { ids, changes }, { now, newId }) {
+  run(draft, { ids, changes }, ctx) {
     validateRefs(draft, { categoryId: changes.categoryId ?? undefined, tags: changes.addTags });
-    const addTags = [...(changes.addTags ?? [])];
-    if (changes.addTagNames?.length) {
-      const byName = new Map(Object.values(draft.tags).map((t) => [t.name.toLowerCase(), t.id]));
-      for (const raw of changes.addTagNames) {
-        const name = raw.trim();
-        if (!name) continue;
-        let tagId = byName.get(name.toLowerCase());
-        if (!tagId) {
-          tagId = newId('tag');
-          draft.tags[tagId] = { id: tagId, name, updatedAt: now };
-          byName.set(name.toLowerCase(), tagId);
-        }
-        addTags.push(tagId);
-      }
-    }
+    const addTags = [
+      ...(changes.addTags ?? []),
+      ...resolveTagNames(draft, changes.addTagNames ?? [], ctx),
+    ];
     let updated = 0;
     for (const id of ids) {
       const t = required(getTransaction(draft, id), 'Transaction');
@@ -243,7 +298,7 @@ export const updateTransactions = defineCommand<
       if (changes.reconciled !== undefined) next.reconciled = changes.reconciled ? true : undefined;
       if (changes.excluded !== undefined) next.excluded = changes.excluded ? true : undefined;
       if (Object.keys(next).length === 0) continue;
-      applyTransactionChanges(draft, t, next, now);
+      applyTransactionChanges(draft, t, next, ctx.now);
       updated++;
     }
     return updated;
@@ -263,13 +318,12 @@ export const setTransferAccount = defineCommand<{ id: Id; accountId: Id | null }
     if (accountId === null) {
       if (!t.transfer) return;
       Reflect.deleteProperty(t, 'transfer');
-      if (peer && removeTransaction(draft, peer.id)) tombstone(draft, peer.id, ctx.now);
+      if (peer) deleteTransaction(draft, peer.id, ctx.now);
     } else if (peer) {
       required(draft.accounts[accountId], 'Account');
       if (accountId === t.accountId)
         throw new CommandError('A transfer needs two different accounts.');
-      peer.accountId = accountId;
-      peer.updatedAt = ctx.now;
+      movePeer(draft, peer, accountId, ctx.now);
     } else {
       createPeer(draft, t, accountId, ctx);
     }
@@ -288,7 +342,8 @@ export interface SplitInput {
 
 /**
  * Replaces a transaction's splits. Two or more splits must add up to the transaction's
- * amount; a single entry turns it back into an ordinary (unsplit) transaction.
+ * amount; a single entry turns it back into an ordinary (unsplit) transaction, which takes
+ * over the split's category, tags, note and exclusion.
  */
 export const setSplits = defineCommand<{ id: Id; splits: readonly SplitInput[] }>({
   label: 'Split transaction',
@@ -301,7 +356,13 @@ export const setSplits = defineCommand<{ id: Id; splits: readonly SplitInput[] }
     if (splits.length === 1) {
       const only = splits[0] as SplitInput;
       Reflect.deleteProperty(t, 'splits');
-      applyChanges(t, { categoryId: only.categoryId });
+      const notes = [t.note, checkNote(only.note)].filter((n) => n !== undefined);
+      applyChanges(t, {
+        categoryId: only.categoryId,
+        tags: [...new Set([...(t.tags ?? []), ...(only.tags ?? [])])],
+        note: checkNote([...new Set(notes)].join('; ')),
+        ...(only.excluded ? { excluded: true } : {}),
+      });
       t.updatedAt = now;
       return;
     }
@@ -315,7 +376,7 @@ export const setSplits = defineCommand<{ id: Id; splits: readonly SplitInput[] }
         categoryId: s.categoryId,
         tags: s.tags,
         excluded: s.excluded ? true : undefined,
-        note: s.note?.trim() || undefined,
+        note: checkNote(s.note),
       });
       return split;
     });
@@ -335,7 +396,7 @@ export const deleteTransactions = defineCommand<{ ids: readonly Id[] }>({
       if (t.transfer) toDelete.add(t.transfer.peerId);
     }
     for (const id of toDelete) {
-      if (removeTransaction(draft, id)) tombstone(draft, id, now);
+      deleteTransaction(draft, id, now);
     }
   },
 });
@@ -371,6 +432,7 @@ function copyOf(t: Transaction, date: ISODate, ctx: CommandContext): Transaction
 export const copyTransactions = defineCommand<{ ids: readonly Id[]; date: ISODate }, Id[]>({
   label: 'Copy transactions',
   run(draft, { ids, date }, ctx) {
+    checkDate(date);
     const copied = new Set<Id>();
     const out: Id[] = [];
     for (const id of ids) {
@@ -419,19 +481,7 @@ export const saveTransaction = defineCommand<TransactionForm, Id>({
     if (form.categoryId !== null && form.transferAccountId !== null) {
       throw new CommandError('A transaction is either categorized or a transfer, not both.');
     }
-    const byName = new Map(Object.values(draft.tags).map((t) => [t.name.toLowerCase(), t.id]));
-    const tagIds: Id[] = [];
-    for (const raw of form.tagNames) {
-      const name = raw.trim();
-      if (!name) continue;
-      let id = byName.get(name.toLowerCase());
-      if (!id) {
-        id = ctx.newId('tag');
-        draft.tags[id] = { id, name, updatedAt: ctx.now };
-        byName.set(name.toLowerCase(), id);
-      }
-      if (!tagIds.includes(id)) tagIds.push(id);
-    }
+    const tagIds = resolveTagNames(draft, form.tagNames, ctx);
 
     let t: Draft<Transaction>;
     if (form.id === undefined) {
@@ -444,8 +494,8 @@ export const saveTransaction = defineCommand<TransactionForm, Id>({
       const created: Transaction = {
         id: ctx.newId('transaction'),
         accountId: form.accountId,
-        date: form.date,
-        payee: form.payee.trim(),
+        date: checkDate(form.date),
+        payee: checkPayee(form.payee),
         amount: form.amount,
         createdAt: ctx.now,
         updatedAt: ctx.now,
@@ -453,7 +503,7 @@ export const saveTransaction = defineCommand<TransactionForm, Id>({
       applyChanges(created, {
         categoryId: form.categoryId ?? undefined,
         tags: tagIds,
-        note: form.note.trim() || undefined,
+        note: checkNote(form.note),
       });
       putTransaction(draft, created);
       t = required(getTransaction(draft, created.id), 'Transaction');
@@ -463,7 +513,15 @@ export const saveTransaction = defineCommand<TransactionForm, Id>({
       if (t.transfer && form.transferAccountId === null) {
         const peerId = t.transfer.peerId;
         Reflect.deleteProperty(t, 'transfer');
-        if (removeTransaction(draft, peerId)) tombstone(draft, peerId, ctx.now);
+        deleteTransaction(draft, peerId, ctx.now);
+      }
+      // The other side moves first, so a transfer's accounts can be swapped.
+      if (t.transfer && form.transferAccountId !== null) {
+        if (form.transferAccountId === form.accountId)
+          throw new CommandError('A transfer needs two different accounts.');
+        validateRefs(draft, { accountId: form.transferAccountId });
+        const peer = required(getTransaction(draft, t.transfer.peerId), 'Transaction');
+        movePeer(draft, peer, form.transferAccountId, ctx.now);
       }
       applyTransactionChanges(
         draft,
@@ -483,19 +541,8 @@ export const saveTransaction = defineCommand<TransactionForm, Id>({
       );
     }
 
-    if (form.transferAccountId !== null) {
-      const peer = t.transfer ? getTransaction(draft, t.transfer.peerId) : undefined;
-      if (peer) {
-        if (form.transferAccountId === t.accountId)
-          throw new CommandError('A transfer needs two different accounts.');
-        required(draft.accounts[form.transferAccountId], 'Account');
-        peer.accountId = form.transferAccountId;
-        peer.amount = -t.amount;
-        peer.updatedAt = ctx.now;
-      } else {
-        createPeer(draft, t, form.transferAccountId, ctx);
-      }
-    }
+    if (form.transferAccountId !== null && !t.transfer)
+      createPeer(draft, t, form.transferAccountId, ctx);
     return t.id;
   },
 });

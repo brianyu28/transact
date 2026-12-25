@@ -145,7 +145,7 @@ export interface Spending {
   unbudgeted: Cents;
   /** Spending that went to custom budgets instead (budgetId → spent). */
   custom: Map<Id, Cents>;
-  /** Income received (income categories). */
+  /** Income received (income categories and uncategorized money in). */
   income: Cents;
   /** Transactions with uncategorized, non-excluded splits. */
   uncategorizedCount: number;
@@ -159,7 +159,6 @@ export function spendingBetween(
   bounds: PeriodBounds,
 ): Spending {
   const assignerFor = assignerCache(doc);
-  const tree = categoryTree(doc.categories);
   const out: Spending = {
     byLine: new Map(),
     unbudgeted: 0,
@@ -175,13 +174,13 @@ export function spendingBetween(
     for (const split of effectiveSplits(t)) {
       if (split.excluded) continue;
       if (!split.categoryId) uncategorized = true;
-      if (split.categoryId && tree.byId.get(split.categoryId)?.kind === 'income') {
+      const ref = assigner.assign(split, t.date);
+      const spent = -split.amount;
+      // What isn't excluded and counts against nothing is income.
+      if (!ref) {
         out.income += split.amount;
         continue;
       }
-      const ref = assigner.assign(split, t.date);
-      const spent = -split.amount;
-      if (!ref) continue;
       if (ref.kind === 'line' && ref.cadence === cadence)
         out.byLine.set(ref.lineId, (out.byLine.get(ref.lineId) ?? 0) + spent);
       else if (ref.kind === 'unbudgeted') out.unbudgeted += spent;

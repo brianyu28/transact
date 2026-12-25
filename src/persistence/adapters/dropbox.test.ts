@@ -247,3 +247,44 @@ describe('dropbox adapter', () => {
     expect(server.tokenCalls).toBe(1);
   });
 });
+
+describe('write errors', () => {
+  const target = {
+    handle: undefined,
+    descriptor: { kind: 'dropbox' as const, name: 'f.json', path: '/f.json' },
+    base: { rev: 'r1' },
+  };
+
+  it('reports a full account as a failed save, after one upload', async () => {
+    signedIn();
+    const uploads = vi.fn(() =>
+      Response.json({ error_summary: 'path/insufficient_space/..' }, { status: 409 }),
+    );
+    vi.stubGlobal('fetch', uploads);
+    const result = await dropboxAdapter.save(bytes('v2'), target);
+    expect(result).toMatchObject({ ok: false, reason: 'failed', message: 'Your Dropbox is full.' });
+    expect(uploads).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a file again after it was deleted in Dropbox', async () => {
+    signedIn();
+    const modes: unknown[] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (!url.endsWith('/files/upload'))
+        return Promise.resolve(
+          Response.json({ error_summary: 'path/not_found/..' }, { status: 409 }),
+        );
+      const arg = (init.headers as Record<string, string>)['Dropbox-API-Arg']!;
+      const { mode } = JSON.parse(arg) as { mode: unknown };
+      modes.push(mode);
+      return Promise.resolve(
+        mode === 'add'
+          ? Response.json({ name: 'f.json', path_display: '/f.json', rev: 'r2' })
+          : Response.json({ error_summary: 'path/conflict/file/..' }, { status: 409 }),
+      );
+    });
+    const result = await dropboxAdapter.save(bytes('v2'), target);
+    expect(result).toMatchObject({ ok: true, version: { rev: 'r2' } });
+    expect(modes).toEqual([{ '.tag': 'update', update: 'r1' }, 'add']);
+  });
+});

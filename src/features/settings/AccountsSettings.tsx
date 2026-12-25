@@ -44,26 +44,28 @@ function AccountsEditor() {
           tryRun('reorderAccounts', { ids });
         }}
       >
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th className={styles.grip} aria-label="Reorder" />
-              <th>Name</th>
-              <th>Type</th>
-              <th>Institution</th>
-              <th className={styles.num}>Transactions</th>
-              <th>Status</th>
-              <th className={styles.actions} aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
-            <SortableGroup ids={list.map((a) => a.id)}>
-              {list.map((a) => (
-                <AccountRow key={a.id} account={a} count={usage.get(a.id) ?? 0} />
-              ))}
-            </SortableGroup>
-          </tbody>
-        </table>
+        <div className={styles.wide}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th className={styles.grip} aria-label="Reorder" />
+                <th>Name</th>
+                <th>Type</th>
+                <th>Institution</th>
+                <th className={styles.num}>Transactions</th>
+                <th>Status</th>
+                <th className={styles.actions} aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              <SortableGroup ids={list.map((a) => a.id)}>
+                {list.map((a) => (
+                  <AccountRow key={a.id} account={a} count={usage.get(a.id) ?? 0} />
+                ))}
+              </SortableGroup>
+            </tbody>
+          </table>
+        </div>
       </SortableProvider>
       <div className={styles.addRow}>
         <TextInput
@@ -131,11 +133,12 @@ function AccountRow({ account: a, count }: { account: Account; count: number }) 
       <td>
         <InlineEdit
           label="Institution"
-          value={a.institution ?? '—'}
+          value={a.institution ?? ''}
+          placeholder="—"
           onCommit={(v) =>
             tryDispatch('updateAccount', {
               id: a.id,
-              changes: { institution: v === '—' ? '' : v },
+              changes: { institution: v },
             })
           }
           className={a.institution ? undefined : styles.dim}

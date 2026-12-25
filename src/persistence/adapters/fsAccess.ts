@@ -17,6 +17,12 @@ function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
+function describeFailure(err: unknown): string {
+  if (err instanceof DOMException && err.name === 'NotFoundError')
+    return 'The file was moved, renamed or deleted. Use “Save as…” to write it to a new file.';
+  return err instanceof Error ? err.message : String(err);
+}
+
 async function ensurePermission(handle: FileSystemFileHandle, mode: 'read' | 'readwrite') {
   if ((await handle.queryPermission?.({ mode })) === 'granted') return true;
   return (await handle.requestPermission?.({ mode })) === 'granted';
@@ -63,7 +69,13 @@ export const fsAccessAdapter: StorageAdapter = {
   async reopen(handle: unknown, _descriptor: SourceDescriptor) {
     const h = handle as FileSystemFileHandle;
     if (!(await ensurePermission(h, 'read'))) return null;
-    return read(h);
+    try {
+      return await read(h);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError')
+        throw new Error('The file was moved, renamed or deleted.', { cause: err });
+      throw err;
+    }
   },
 
   async peekVersion(handle: unknown) {
@@ -91,11 +103,7 @@ export const fsAccessAdapter: StorageAdapter = {
       }
       return await write(h, bytes);
     } catch (err) {
-      return {
-        ok: false,
-        reason: 'failed',
-        message: err instanceof Error ? err.message : String(err),
-      };
+      return { ok: false, reason: 'failed', message: describeFailure(err) };
     }
   },
 
@@ -112,11 +120,7 @@ export const fsAccessAdapter: StorageAdapter = {
       return await write(handle, bytes);
     } catch (err) {
       if (isAbort(err)) return { ok: false, reason: 'cancelled' };
-      return {
-        ok: false,
-        reason: 'failed',
-        message: err instanceof Error ? err.message : String(err),
-      };
+      return { ok: false, reason: 'failed', message: describeFailure(err) };
     }
   },
 };

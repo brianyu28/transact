@@ -122,17 +122,17 @@ it (`schema/types.ts`), so types and validation cannot drift apart.
 
 ### Conventions
 
-| Concept         | Representation                                                                                                                                                                               |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Money           | Integer cents (`Cents`). Convert only at input and display boundaries (`lib/money.ts`).                                                                                                      |
-| Calendar dates  | `YYYY-MM-DD` strings (`ISODate`), compared lexically. Never use `Date` arithmetic on them.                                                                                                   |
-| Timestamps      | ISO 8601 with offset, used for `createdAt`, `updatedAt`, `savedAt` and tombstones.                                                                                                           |
-| Ids             | `<kind>_<random>`, e.g. `txn_…`, `acc_…`, `cat_…`, `tag_…` (`lib/id.ts`). Ids are never reused.                                                                                              |
-| Sign            | From the account's perspective: positive means money into the account. A purchase on a credit card is negative, and liabilities carry negative balances. Net worth is therefore a plain sum. |
-| Optional fields | Omitted when they hold the default (`false`, empty). Code treats `undefined` as the default. Flags are `z.literal(true).optional()`.                                                         |
-| Ordering        | User-orderable entities carry a numeric `order`. Arrays in the file are written in a canonical order so diffs stay small.                                                                    |
-| Deletion        | Removing an entity adds a tombstone `{ id, deletedAt }`, so a merge can tell "deleted" from "never existed".                                                                                 |
-| `updatedAt`     | Every entity has one. The merge uses it to explain conflicts.                                                                                                                                |
+| Concept         | Representation                                                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Money           | Integer cents (`Cents`). Convert only at input and display boundaries (`lib/money.ts`). Typed amounts follow the file's number format (`settings.locale`); CSV amounts follow the separators seen in their column. |
+| Calendar dates  | `YYYY-MM-DD` strings (`ISODate`), compared lexically. Never use `Date` arithmetic on them.                                                                                                                         |
+| Timestamps      | ISO 8601 with offset, used for `createdAt`, `updatedAt`, `savedAt` and tombstones.                                                                                                                                 |
+| Ids             | `<kind>_<random>`, e.g. `txn_…`, `acc_…`, `cat_…`, `tag_…` (`lib/id.ts`). Ids are never reused.                                                                                                                    |
+| Sign            | From the account's perspective: positive means money into the account. A purchase on a credit card is negative, and liabilities carry negative balances. Net worth is therefore a plain sum.                       |
+| Optional fields | Omitted when they hold the default (`false`, empty). Code treats `undefined` as the default. Flags are `z.literal(true).optional()`.                                                                               |
+| Ordering        | User-orderable entities carry a numeric `order`. Arrays in the file are written in a canonical order so diffs stay small.                                                                                          |
+| Deletion        | Removing an entity adds a tombstone `{ id, deletedAt }`, so a merge can tell "deleted" from "never existed".                                                                                                       |
+| `updatedAt`     | Every entity has one. The merge uses it to explain conflicts.                                                                                                                                                      |
 
 ### Entities
 
@@ -160,6 +160,10 @@ it (`schema/types.ts`), so types and validation cannot drift apart.
 - When a file loads, migrations run in sequence up to the current version, and then the result is
   validated against `current.ts`. If migrations ran, the user is told that the file was upgraded
   and is offered a download of the original. The upgraded file is written on the next save.
+- If validation fails, a **repair step** (`schema/repair.ts`) changes the few kinds of value that
+  older versions could store but not open (text over its limit, an unreadable date), and the
+  result is validated again. `LoadResult.repairs` lists each change. A file that still fails is
+  refused with the errors.
 - A file with a newer `schemaVersion` than the app supports is refused with a clear message. It is
   never rewritten.
 - The fixture test migrates every fixture forward and validates it. Fixtures are generated by
@@ -205,9 +209,7 @@ export const updateTag = defineCommand<{ id: Id; changes: { name?: string } }>({
   label: 'Edit tag',
   run(draft, { id, changes }, { now }) {
     const tag = required(draft.tags[id], 'Tag');
-    if (changes.name !== undefined && !changes.name.trim())
-      throw new CommandError('Tag name is required.');
-    applyChanges(tag, changes);
+    if (changes.name !== undefined) tag.name = checkName(changes.name, 'Tag name');
     tag.updatedAt = now;
   },
 });
@@ -215,6 +217,9 @@ export const updateTag = defineCommand<{ id: Id; changes: { name?: string } }>({
 
 - Commands are pure functions of `(draft, payload, ctx)`. `ctx` supplies `now` and `newId`, so
   tests are deterministic.
+- Commands reject values the schema wouldn't accept back, so an edit can't make the file
+  unopenable. Both read the same limits (`schema/limits.ts`) through the `check…` helpers in
+  `commands/define.ts`.
 - An invalid command throws `CommandError`, and the document is left unchanged. UI code calls
   `tryDispatch` or `tryRun` (`store/actions.ts`), which turn errors into toasts. `toastWithUndo`
   adds an Undo button.
@@ -227,15 +232,15 @@ export const updateTag = defineCommand<{ id: Id; changes: { name?: string } }>({
 ## 8. Indexes and aggregates
 
 `DocIndex` (`aggregates/docIndex.ts`) is built once on load in O(n log n) and then updated per
-patch in O(log n):
+patch in O(log n), or rebuilt when a step changes more than a few hundred transactions:
 
-| Index                         | Used for                                                           |
-| ----------------------------- | ------------------------------------------------------------------ |
-| `byDate`                      | Sorted `date\|rank\|id` keys for the register and date ranges      |
-| `byAccount`                   | The same, per account                                              |
-| `categoryByMonth`             | Rollup: month → category → summed split amounts (reports, budgets) |
-| `accountDailyDelta`           | Per account, net change per day with prefix sums (balances)        |
-| `unreconciled`, `byStatement` | Reconciliation candidates and statement contents                   |
+| Index                         | Used for                                                                                                          |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `byDate`                      | Sorted `date\|rank\|id` keys for the register and date ranges                                                     |
+| `byAccount`                   | The same, per account                                                                                             |
+| `categoryByMonth`             | Rollup: month → category → summed split amounts (reports, budgets); uncategorized money in and out are kept apart |
+| `accountDailyDelta`           | Per account, net change per day with prefix sums (balances)                                                       |
+| `unreconciled`, `byStatement` | Reconciliation candidates and statement contents                                                                  |
 
 Within a day, the register (newest first) lists the most recently entered transaction first,
 then payee A–Z, then amount; `sortKey` encodes that order as a plain string.
@@ -271,7 +276,8 @@ missed. Run it when touching the indexes, the register, budgets or reports.
 - **The filter language** (`transactions/filter.ts`) backs the register search: `acct:`, `cat:`,
   `tag:`, `payee:`, `note:`, `is:`, date ranges, amount comparisons, `budget:` and free text, with
   `-` to negate. `budget:` uses the same assignment engine as the budget screens (§11), so
-  drilling down from a budget line shows exactly the transactions that line counts.
+  drilling down from a budget line shows exactly the transactions that line counts. A line is found
+  by any name it has had, and the link uses its id when another one shares the name.
 
 ## 10. Balances and net worth
 
@@ -353,13 +359,15 @@ A custom budget is a **tag-based** budget, typically for a trip, a project or an
   budgets into order on the Custom tab (`reorderCustomBudgets`).
 
 Spending that matches a custom budget counts **only** there and is removed from the monthly and
-annual budgets. A trip's restaurant meals don't consume the monthly Food budget.
+annual budgets. A trip's restaurant meals don't consume the monthly Food budget. Archiving a
+custom budget only hides it: what it matches still counts there.
 
 ### 11.4 Assignment precedence
 
 `createAssigner` (`budgets/assign.ts`) maps each effective split to at most one budget line:
 
-1. **Nothing**: excluded splits, transfers and income categories.
+1. **Nothing**: excluded splits, transfers and income categories. Uncategorized money in is also
+   income, unless a custom budget matches it.
 2. **Custom budgets**, in priority order: the first one whose tags and date range match. Within
    it, the deepest matching category line, else its Everything Else line, else the budget's
    unallocated remainder.
@@ -384,19 +392,26 @@ balances, and a status of `open` or `reconciled`.
 - When a statement is created, the app suggests the opening balance (the previous statement's
   closing balance) and the dates.
 - Reconciling offers the account's unreconciled transactions in the period, plus
-  `reconcileGraceDays` on either side for items that post late. Checking an item sets its
+  `reconcileGraceDays` on either side for items that post late, and everything already on the
+  statement. Checking an item sets its
   `statementId`, so progress is saved while the statement is open.
 - The difference shown is `closing − (opening + checked)`. Once it reaches zero, **Finish**
-  marks the checked transactions `reconciled`. It can also record the closing balance as a
-  snapshot (`source: 'statement'`) at the start of the day after the statement ends. A reconciled
-  statement can be reopened.
+  marks the checked transactions `reconciled`. It can also record the account's
+  balance as a snapshot (`source: 'statement'`) at the start of the day after the statement ends.
+  That is the closing balance plus outstanding items (dated by then, but not on a statement yet),
+  minus items on the statement dated after it, so recording it doesn't move the account's balance.
+- A reconciled statement can be reopened, which also removes the snapshot. Changes that make its
+  balance wrong (to an item's amount or account, unreconciling, removing or deleting it) reopen it,
+  with a message that offers Undo.
+  An item moved to another account leaves its statement.
 - Transactions reconciled by hand, without a statement, are still offered within the window.
 
 ## 13. Reports
 
 Reports (`reports/reports.ts`) are monthly. They read the `categoryByMonth` rollup and account
 balances, never raw transactions: spending and income by category, income versus spending,
-budget history and net worth change. Every chart has a table view. Colors follow the chart tokens
+budget history and net worth change. Uncategorized money in is income, and uncategorized money out
+is spending. A balance update belongs to the end of the day before its date. Every chart has a table view. Colors follow the chart tokens
 (see §16).
 
 ## 14. Planner
@@ -423,12 +438,13 @@ and users can edit everything.
 
 - **Incomes** are typed `w2`, `1099` or `other`, and may belong to a **person** in the household.
 - **Deductions** are pre-tax or post-tax, and list the bases they reduce (a 401(k) reduces taxable
-  income, but not wages).
+  income, but not wages). One that belongs to no person is shared among everyone's income, in
+  proportion.
 - **Bases**: `gross`, `wages` (W-2), `seEarnings` (1099) and `taxableIncome`.
 - **Tax rules**: the base is multiplied by `baseFactor`, reduced by fractions of other taxes
   (`lessTaxes`) and by `deduction`, floored at zero, capped by `cap` (minus a `capReducedBy` base),
-  and reduced by `threshold`. A `flat` rate or `brackets` schedule is then applied. Rules are
-  evaluated in dependency order, and cycles are reported as errors.
+  and reduced by `threshold`. A `flat` rate or `brackets` schedule is then applied. Brackets are read by their
+  limits, in any order. Rules are evaluated in dependency order, and cycles are reported as errors.
 - **`perPerson`** rules, such as Social Security, Medicare and self-employment tax, run on each
   person's own bases with their own cap and threshold, and are then summed. This is what makes
   two-earner households correct: each earner has their own Social Security wage base. Household
@@ -450,32 +466,55 @@ encryption.
 To add a backend, implement `StorageAdapter` (`persistence/types.ts`) and register it in
 `adapters/index.ts`.
 
-### Working copy
+### Working copies
 
-The open document is continuously written to IndexedDB (`persistence/workingCopy.ts`), together
-with its source, base revision and dirty flag. On startup, the working copy is restored, and the
-user is told if it holds unsaved edits. IndexedDB also holds the remembered file handles,
-remembered encryption keys, and the **merge base**: the bytes last read from or written to
-storage.
+Every open document is continuously written to IndexedDB (`persistence/workingCopy.ts`), together
+with its source, base revision and dirty flag. There is one working copy per file, so tabs with
+different files don't overwrite each other's. IndexedDB also holds the remembered file handles,
+remembered encryption keys, and the **merge base** of each file with a working copy: the bytes last
+read from or written to storage.
+
+- On startup, a tab restores the file it had open (or else the last file worked on), and the user is
+  told if it holds unsaved edits.
+- A copy with unsaved edits is removed only when they are saved or the user discards them. Edits left
+  behind by a file that isn't open (e.g. the passphrase prompt was cancelled) are listed on the
+  welcome screen, and come back when that file is next opened: with a merge offer if it has changed.
+  A copy that can't be read is kept for download.
+- If a write fails (e.g. the browser is out of space), a notice asks the user to save, and the app
+  neither reloads for an update nor closes without a warning.
+- **One tab per file** (`store/tabLock.ts`): a tab holds a Web Lock for the file it has open. Opening
+  the file in another tab offers to use it there. The first tab then writes its working copy, closes
+  the file and releases the lock, and only then does the other tab read the copy.
+- Each save or backup captures its document, key and location before its first `await`. If another
+  document is opened meanwhile, the result is not applied to that one (`generation`).
 
 ### Revisions, conflicts and merging
 
 - `meta.revision` increments on every save. `savedBy` records a per-device id.
 - Before overwriting, an adapter checks that the stored file is still the version that was last
   read (`lastModified` or `rev`). If it isn't, the save returns `changed` with the other version's
-  bytes. If only the timestamp changed and the revision didn't, the save proceeds.
+  bytes. If only the timestamp changed (same `revision` and `savedAt`), the save proceeds.
+- Before each save the encoded file is validated the way it will be when opened, and isn't written if
+  that fails.
 - The conflict dialog offers **Merge both** (recommended), Keep only mine, Save mine as a copy, or
   Use theirs.
 - **Merging** (`domain/sync/merge.ts`) is a three-way merge of `base`, `local` and `remote`, per
   entity, by id:
   - An entity changed on one side only takes that side's version.
-  - An entity changed on both sides keeps the local version, and the merge reports the item as a
-    conflict.
+  - An entity changed on both sides merges property by property. Where both changed the same
+    property, the more recent edit (`updatedAt`) wins and the merge reports the item as a
+    conflict. A transaction's amount, splits, category and transfer count as one property, as do
+    other values that only make sense together. Budget lines merge one by one.
   - An entity edited on one side and deleted on the other keeps the edit.
-  - Settings merge field by field, and tombstones are unioned.
-  - Afterwards, links broken by the other side's deletions are repaired: a transfer missing its
-    peer, statements, categories and tags.
-  - The merged document is saved on top of the remote revision, and the user sees a summary.
+  - Settings merge field by field; they have no edit time, so if both sides changed the same one,
+    the local value wins and is reported. Tombstones are unioned.
+  - Afterwards `mergeReferences.ts` makes the parts fit together again. It restores deleted
+    accounts that are still in use and the missing side of a transfer, balances transfers, undoes
+    category loops, combines tags, budgets and balance updates that mean the same thing, and
+    removes links to deleted statements, categories and tags. A randomized test checks that a
+    merge always gives a file that opens without problems.
+  - The merged document is saved on top of the remote revision, unless the file has changed again
+    since the dialog appeared: then the choice is offered again. The user sees a summary.
 - On startup, and whenever the app comes back (visible again, focused, restored from the
   back/forward cache, or back online), it checks whether the file changed elsewhere; a failed
   check is retried once. If there are no local edits, it reloads silently. If there are, it

@@ -121,8 +121,8 @@ function LineRow({ line }: { line: TemplateLine }) {
       onNote={(note) => {
         update({ note });
       }}
-      onPlan={(plan) => {
-        update({ plan });
+      onPlan={(plan, budget) => {
+        update({ plan, ...(budget === undefined ? {} : { defaultAmount: budget }) });
       }}
       onDelete={() => {
         if (tryRun('deleteTemplateLine', { id: line.id })) toastWithUndo(`Deleted ${label}`);

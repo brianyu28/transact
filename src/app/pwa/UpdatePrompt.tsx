@@ -1,6 +1,7 @@
 import { Button, CloseButton } from '@mantine/core';
 import { useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+import { commitPendingEdits } from '@/store/pendingEdits';
 import { session } from '@/store/sessionStore';
 import styles from './UpdatePrompt.module.scss';
 
@@ -14,7 +15,9 @@ const TAKEOVER_TIMEOUT_MS = 3000;
  * worker takes over, and after a timeout regardless: the reload itself is what picks up
  * the new version.
  */
-async function activateAndReload(updateServiceWorker: (reload?: boolean) => Promise<void>) {
+async function activateAndReload(
+  updateServiceWorker: (reload?: boolean) => Promise<void>,
+): Promise<boolean> {
   let reloading = false;
   const reload = () => {
     if (reloading) return;
@@ -22,16 +25,19 @@ async function activateAndReload(updateServiceWorker: (reload?: boolean) => Prom
     window.location.reload();
   };
   // Edits are written to the working copy after a short delay; write them first.
-  await session.flush();
+  commitPendingEdits();
+  // If they can't be written, stay: the notice asks the user to save first.
+  if (!(await session.flush())) return false;
   navigator.serviceWorker.addEventListener('controllerchange', reload, { once: true });
   setTimeout(reload, TAKEOVER_TIMEOUT_MS);
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration?.waiting) {
     // Nothing left to activate (another window already did): just reload.
     reload();
-    return;
+    return true;
   }
   await updateServiceWorker(true);
+  return true;
 }
 
 /**
@@ -68,10 +74,15 @@ export function UpdatePrompt() {
           loading={updating}
           onClick={() => {
             setUpdating(true);
-            activateAndReload(updateServiceWorker).catch((err: unknown) => {
-              console.error('Update failed', err);
-              window.location.reload();
-            });
+            activateAndReload(updateServiceWorker).then(
+              (reloading) => {
+                if (!reloading) setUpdating(false);
+              },
+              (err: unknown) => {
+                console.error('Update failed', err);
+                window.location.reload();
+              },
+            );
           }}
         >
           Reload

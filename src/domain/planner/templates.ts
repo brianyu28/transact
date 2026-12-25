@@ -137,6 +137,18 @@ export function usTaxRules(
     });
   }
   rules.push(rule('socialSecurity'), rule('medicare'), rule('additionalMedicare'));
+  // Self-employment income counts toward the threshold after wages do, which a rule can't
+  // express, so this is low when both together pass it. Its figures don't change by year.
+  if (options.selfEmployment) {
+    const { base, baseFactor } = templateRuleFigures('seMedicare', figures, filing);
+    rules.push({
+      ...templateRuleFigures('additionalMedicare', figures, filing),
+      id: newId('plannerItem'),
+      name: 'Self-employment Additional Medicare',
+      base,
+      ...(baseFactor !== undefined ? { baseFactor } : {}),
+    });
+  }
   return rules;
 }
 

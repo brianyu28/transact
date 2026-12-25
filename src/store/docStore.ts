@@ -30,6 +30,9 @@ enablePatches();
 
 const MAX_HISTORY = 200;
 
+/** Above this many changed transactions, rebuilding the index is faster than updating it. */
+const REBUILD_ABOVE = 500;
+
 interface HistoryEntry {
   label: string;
   /** `contentId` of the document after this step. */
@@ -122,7 +125,7 @@ export function createDocStore() {
       if (!prev || !index) return;
       const touched = touchedTransactions(patches, prev, next);
       let nextIndex = index;
-      if (touched === 'all') {
+      if (touched === 'all' || touched.size > REBUILD_ABOVE) {
         nextIndex = DocIndex.build(next);
       } else {
         for (const id of touched) index.update(getTransaction(prev, id), getTransaction(next, id));

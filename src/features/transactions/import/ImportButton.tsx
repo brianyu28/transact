@@ -1,7 +1,7 @@
 import { ActionIcon, Tooltip } from '@mantine/core';
 import { IconFileImport } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
-import { parseCsv } from '@/domain/import/csv';
+import { decodeCsv, parseCsv, type CsvFile } from '@/domain/import/csv';
 import type { Id } from '@/domain/schema/types';
 import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
 import { toast } from '@/store/toastStore';
@@ -17,7 +17,7 @@ interface ImportButtonProps {
 /** Icon button that picks a CSV file and opens the import dialog for it. */
 export function ImportButton({ defaultAccountId, disabled, className }: ImportButtonProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<{ name: string; rows: string[][] } | null>(null);
+  const [file, setFile] = useState<{ name: string; csv: CsvFile } | null>(null);
 
   useCommandHandlers({
     'txn.import': {
@@ -28,12 +28,12 @@ export function ImportButton({ defaultAccountId, disabled, className }: ImportBu
 
   const open = async (picked: File | undefined) => {
     if (!picked) return;
-    const rows = parseCsv(await picked.text());
-    if (rows.length === 0) {
+    const csv = parseCsv(decodeCsv(await picked.arrayBuffer()));
+    if (csv.rows.length === 0) {
       toast(`${picked.name} has no rows to import.`, { kind: 'error' });
       return;
     }
-    setFile({ name: picked.name, rows });
+    setFile({ name: picked.name, csv });
   };
 
   return (
@@ -66,7 +66,7 @@ export function ImportButton({ defaultAccountId, disabled, className }: ImportBu
       {file && (
         <ImportDialog
           fileName={file.name}
-          rows={file.rows}
+          csv={file.csv}
           defaultAccountId={defaultAccountId}
           onClose={() => {
             setFile(null);

@@ -12,7 +12,8 @@ import { FilterBar } from './FilterBar';
 import { ImportButton } from './import/ImportButton';
 import { EDITOR_SHEET_QUERY, PHONE_QUERY } from './media';
 import { RegisterDialogs } from './RegisterDialogs';
-import { registerActions, registerStore, useRegister } from './registerStore';
+import { editorActions } from './editorActions';
+import { NEW_ENTRY, registerActions, registerStore, useRegister } from './registerStore';
 import { TransactionEditor } from './TransactionEditor';
 import { StatusBar } from './StatusBar';
 import { TransactionGrid } from './TransactionGrid';
@@ -41,10 +42,21 @@ export function TransactionsPage() {
     filteredAccount ??
     (accounts ? (sortedAccounts({ accounts }).find((a) => !a.closed)?.id ?? null) : null);
 
-  // Keep the cursor on a visible row.
+  // Keep the selection and the cursor on visible rows. When the cursor's row goes (deleted, or
+  // no longer matching the filter), the cursor takes the nearest remaining row below, or above.
+  const previousRows = useRef(rows);
   useEffect(() => {
+    registerActions.limitSelection(rows);
+    const before = previousRows.current;
+    previousRows.current = rows;
     const { activeId } = registerStore.getState();
-    if (activeId && !rows.includes(activeId)) registerStore.setState({ activeId: rows[0] ?? null });
+    if (!activeId || rows.includes(activeId)) return;
+    const at = before.indexOf(activeId);
+    const shown = new Set(rows);
+    const nearest =
+      before.slice(Math.max(at, 0)).find((id) => shown.has(id)) ??
+      before.slice(0, Math.max(at, 0)).findLast((id) => shown.has(id));
+    registerStore.setState({ activeId: nearest ?? rows[0] ?? null });
   }, [rows]);
 
   // Bring the cursor's row into view when it moves to a new row (e.g. a copy).
@@ -77,7 +89,7 @@ export function TransactionsPage() {
   useCommandHandlers({
     'txn.new': {
       run: () => {
-        registerStore.setState({ editing: 'new' });
+        editorActions.open(NEW_ENTRY);
       },
       enabled: () => defaultAccountId !== null,
     },
@@ -118,7 +130,8 @@ export function TransactionsPage() {
     },
     'txn.edit': {
       run: () => {
-        registerStore.setState({ editing: registerStore.getState().activeId });
+        const { activeId } = registerStore.getState();
+        if (activeId) editorActions.open(activeId);
       },
       enabled: () => notEditing() && activeIsTransaction(),
     },
@@ -170,11 +183,12 @@ export function TransactionsPage() {
     },
   });
 
-  const stopEditing = () => {
-    registerStore.setState({ editing: null });
-  };
   const editingTransaction =
-    editing && editing !== 'new' && doc ? getTransaction(doc, editing) : undefined;
+    editing && editing !== NEW_ENTRY && doc ? getTransaction(doc, editing) : undefined;
+  // A new transaction, or one that no longer matches the filter, is edited above the list.
+  const editorAbove =
+    !sheet &&
+    (editing === NEW_ENTRY || (editingTransaction && !rows.includes(editingTransaction.id)));
   const noAccounts = defaultAccountId === null;
 
   return (
@@ -191,7 +205,7 @@ export function TransactionsPage() {
           leftSection={<IconPlus size={14} />}
           disabled={noAccounts}
           onClick={() => {
-            registerStore.setState({ editing: 'new' });
+            editorActions.open(NEW_ENTRY);
           }}
         >
           New
@@ -203,11 +217,12 @@ export function TransactionsPage() {
         defaultAccountId={defaultAccountId}
         onScrollerReady={onScrollerReady}
         before={
-          editing === 'new' && !sheet ? (
+          editorAbove ? (
             <TransactionEditor
+              key={editing}
               layout="row"
+              transaction={editingTransaction}
               defaultAccountId={filteredAccount}
-              onDone={stopEditing}
             />
           ) : null
         }
@@ -230,7 +245,7 @@ export function TransactionsPage() {
           aria-label="New transaction"
           disabled={noAccounts}
           onClick={() => {
-            registerStore.setState({ editing: 'new' });
+            editorActions.open(NEW_ENTRY);
           }}
         >
           <IconPlus size={22} />
@@ -239,10 +254,10 @@ export function TransactionsPage() {
       {sheet && (
         <Modal
           opened={editing !== null}
-          onClose={stopEditing}
+          onClose={editorActions.close}
           fullScreen={phone}
           size="lg"
-          title={editing === 'new' ? 'New transaction' : 'Edit transaction'}
+          title={editing === NEW_ENTRY ? 'New transaction' : 'Edit transaction'}
         >
           {editing !== null && (
             <TransactionEditor
@@ -250,7 +265,6 @@ export function TransactionsPage() {
               layout="stack"
               transaction={editingTransaction}
               defaultAccountId={filteredAccount}
-              onDone={stopEditing}
             />
           )}
         </Modal>

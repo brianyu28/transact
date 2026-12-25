@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Checkbox, Group, Menu, Switch } from '@mantine/core';
+import { Anchor, Badge, Button, Group, Menu, Switch } from '@mantine/core';
 import {
   IconArrowLeft,
   IconChecks,
@@ -8,25 +8,16 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import { clsx } from 'clsx';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { StatTile } from '@/components/StatTile/StatTile';
 import type { Id } from '@/domain/schema/types';
-import type { Candidate } from '@/domain/statements/reconcile';
-import { rowLabels } from '@/features/transactions/rowLabels';
 import { useFormat } from '@/hooks/useFormat';
-import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
 import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
+import { ReconcileList } from './ReconcileList';
 import { useReconcile } from './useReconcile';
 import styles from './ReconcileWorkspace.module.scss';
-
-const POSITION_LABEL: Record<Candidate['position'], string | null> = {
-  earlier: 'Older, uncleared',
-  before: 'Before period',
-  in: null,
-  after: 'After period',
-};
 
 /** Check transactions off against a statement until the difference is zero. */
 export function ReconcileWorkspace({ id }: { id: Id }) {
@@ -35,9 +26,7 @@ export function ReconcileWorkspace({ id }: { id: Id }) {
   const data = useReconcile(id);
   const format = useFormat();
   const [, navigate] = useLocation();
-  const [active, setActive] = useState(0);
   const [recordBalance, setRecordBalance] = useState(true);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // A finished statement lists just its own transactions.
   const candidates = (data?.candidates ?? []).filter(
@@ -46,30 +35,6 @@ export function ReconcileWorkspace({ id }: { id: Id }) {
   const toggle = (ids: Id[], member: boolean) => {
     tryRun('setStatementMembership', { statementId: id, ids, member });
   };
-
-  useCommandHandlers({
-    'txn.next': {
-      run: () => {
-        setActive((i) => Math.min(i + 1, candidates.length - 1));
-      },
-    },
-    'txn.prev': {
-      run: () => {
-        setActive((i) => Math.max(i - 1, 0));
-      },
-    },
-    'txn.select': {
-      run: () => {
-        const c = candidates[active];
-        if (c) toggle([c.transaction.id], !c.checked);
-      },
-      enabled: () => candidates.length > 0,
-    },
-  });
-
-  useEffect(() => {
-    listRef.current?.querySelector(`[data-row="${active}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
 
   if (!statement || !doc || !data) {
     return (
@@ -212,50 +177,19 @@ export function ReconcileWorkspace({ id }: { id: Id }) {
         </div>
       )}
 
-      <div className={styles.list} ref={listRef} role="grid" aria-label="Transactions to reconcile">
-        {candidates.length === 0 && (
-          <p className={styles.empty}>No transactions to reconcile in this period.</p>
-        )}
-        {candidates.map((c, i) => {
-          const t = c.transaction;
-          const labels = rowLabels(t, doc);
-          const tag = POSITION_LABEL[c.position];
-          return (
-            <div
-              key={t.id}
-              data-row={i}
-              role="row"
-              aria-selected={c.checked}
-              className={clsx(
-                styles.row,
-                i === active && styles.active,
-                c.checked && styles.checked,
-                c.position !== 'in' && styles.outside,
-              )}
-              onClick={() => {
-                setActive(i);
-                toggle([t.id], !c.checked);
-              }}
-            >
-              <Checkbox
-                size="xs"
-                checked={c.checked}
-                readOnly
-                tabIndex={-1}
-                aria-label={c.checked ? 'Cleared' : 'Not cleared'}
-              />
-              <span className={styles.date}>{format.date(t.date)}</span>
-              <span className={clsx(styles.amount, t.amount > 0 && styles.positive)}>
-                {format.money(t.amount)}
-              </span>
-              <span className={styles.payee}>{t.payee}</span>
-              <span className={styles.category}>{labels.category}</span>
-              <span className={styles.tag}>{tag}</span>
-            </div>
-          );
-        })}
-      </div>
-      <p className={styles.hint}>Click a row or press X to check it off · J/K to move</p>
+      <ReconcileList
+        doc={doc}
+        candidates={candidates}
+        readOnly={reconciled}
+        onToggle={(transactionId, member) => {
+          toggle([transactionId], member);
+        }}
+      />
+      <p className={styles.hint}>
+        {reconciled
+          ? 'Reopen the statement to change what’s on it'
+          : 'Click a row or press X to check it off · J/K to move'}
+      </p>
     </div>
   );
 }

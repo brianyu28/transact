@@ -6,7 +6,8 @@
  * Candidates are the account's transactions dated within the statement period ± the
  * grace days (posting dates often lag), plus older transactions that were never
  * reconciled, minus anything already on another statement. Items marked reconciled by
- * hand (without a statement) are offered within the window so they can be assigned.
+ * hand (without a statement) are offered within the window so they can be assigned. A
+ * statement's own items are always listed, whatever their date is now.
  */
 import { addDays, type ISODate } from '@/lib/date';
 import { balanceAtStart, getLedger } from '../aggregates/balances';
@@ -75,7 +76,12 @@ export function reconcileCandidates(
     if (t.statementId !== undefined && t.statementId !== statement.id) continue;
     push(t, date);
   }
-  // Already in sort-key order: older keys all precede `from`, window keys come sorted.
+  // This statement's own items that were dated later since.
+  for (const key of [...(index.byStatement.get(statement.id) ?? [])].sort()) {
+    const t = key.slice(0, 10) > to ? getTransaction(doc, idFromKey(key)) : undefined;
+    if (t) push(t, t.date);
+  }
+  // In sort-key order: older, then the window, then later.
   return out;
 }
 
@@ -111,6 +117,40 @@ export function statementSummary(
     credits,
     count: members.length,
   };
+}
+
+/**
+ * The account's own balance at the end of the statement's last day. It differs from the
+ * closing balance by what the bank and the account count on different days: outstanding
+ * items (dated by then, but not on a statement by then) are added, and items on the
+ * statement dated after it are left out.
+ *
+ * The opening balance is taken to include everything before the statement. Statements that
+ * each open with the previous one's closing balance count as one, so an item stays
+ * outstanding until some statement has it.
+ */
+export function balanceAfterStatement(
+  doc: Pick<DocModel, 'transactions' | 'statements'>,
+  statement: Statement,
+): Cents {
+  const earlier = Object.values(doc.statements)
+    .filter((s) => s.accountId === statement.accountId && s.endDate < statement.startDate)
+    .sort((a, b) => (a.endDate < b.endDate ? 1 : -1));
+  const settled = new Set([statement.id, ...earlier.map((s) => s.id)]);
+  let first = statement;
+  for (const s of earlier) {
+    if (s.closingBalance !== first.openingBalance) break;
+    first = s;
+  }
+  let balance = statement.closingBalance;
+  for (const t of iterateTransactions(doc)) {
+    if (t.accountId !== statement.accountId) continue;
+    const cleared = t.statementId !== undefined && settled.has(t.statementId);
+    if (t.date > statement.endDate) {
+      if (cleared) balance -= t.amount;
+    } else if (!cleared && t.date >= first.startDate) balance += t.amount;
+  }
+  return balance;
 }
 
 /** All transactions on a statement (scans only that account). */

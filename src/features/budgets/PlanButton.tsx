@@ -19,9 +19,8 @@ interface PlanButtonProps {
   subject: string;
   /** "per month", "this year"…, shown next to the budgeted amount. */
   per?: string;
-  onSave: (plan: PlanItem[]) => void;
-  /** Sets the line's budgeted amount (offered as "Budget the plan total"). */
-  onSetBudget?: (cents: Cents) => void;
+  /** `budget` is a new budgeted amount for the line, if it was changed to the plan total. */
+  onSave: (plan: PlanItem[], budget?: Cents) => void;
   /** Show a labeled button instead of a bare icon, e.g. in a sheet. */
   labeled?: boolean;
   /** Keep the icon visible without a plan (where there's no row hover, e.g. in a dialog). */
@@ -30,10 +29,10 @@ interface PlanButtonProps {
 }
 
 let nextKey = 1;
-const toDraft = (item: PlanItem): PlanItemDraft => ({
+const toDraft = (item: PlanItem, locale: string): PlanItemDraft => ({
   key: nextKey++,
   label: item.label,
-  amount: item.amount === 0 ? '' : centsToInput(item.amount),
+  amount: item.amount === 0 ? '' : centsToInput(item.amount, locale),
 });
 const emptyDraft = (): PlanItemDraft => ({ key: nextKey++, label: '', amount: '' });
 
@@ -48,7 +47,6 @@ export function PlanButton({
   subject,
   per,
   onSave,
-  onSetBudget,
   labeled,
   alwaysShow,
   className,
@@ -62,7 +60,7 @@ export function PlanButton({
   const saved = has && plan ? summarizePlan(budgeted, plan) : null;
 
   const open = () => {
-    setItems(plan?.length ? plan.map(toDraft) : [emptyDraft()]);
+    setItems(plan?.length ? plan.map((item) => toDraft(item, format.locale)) : [emptyDraft()]);
     setBudget(budgeted);
     setFocusKey(null);
   };
@@ -87,7 +85,7 @@ export function PlanButton({
 
   const parsed = (items ?? []).map((i) => ({
     label: i.label,
-    amount: i.amount.trim() === '' ? 0 : parseMoney(i.amount),
+    amount: i.amount.trim() === '' ? 0 : parseMoney(i.amount, format.locale),
   }));
   const valid = parsed.every((i) => i.amount !== null);
   const draftPlan = parsed.map((i) => ({ label: i.label, amount: i.amount ?? 0 }));
@@ -95,8 +93,7 @@ export function PlanButton({
 
   const save = () => {
     if (!valid) return;
-    onSave(draftPlan);
-    if (budget !== budgeted) onSetBudget?.(budget);
+    onSave(draftPlan, budget === budgeted ? undefined : budget);
     close();
   };
 
@@ -182,7 +179,7 @@ export function PlanButton({
           <dt className={styles.result}>Difference</dt>
           <dd className={clsx(styles.result, styles[summary.status])}>{statusText(summary)}</dd>
         </dl>
-        {onSetBudget && summary.status === 'short' && valid && (
+        {summary.status === 'short' && valid && (
           <Button
             size="xs"
             variant="light"

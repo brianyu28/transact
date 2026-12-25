@@ -31,6 +31,15 @@ describe('tax engine', () => {
     expect(applySchedule(brackets, 3000)).toBe(100 + 400);
   });
 
+  it('reads brackets by their limits, in any order', () => {
+    const brackets = [
+      { upTo: null, rate: 0.3 },
+      { upTo: 1000, rate: 0.1 },
+      { upTo: 3000, rate: 0.2 },
+    ];
+    expect(applySchedule({ kind: 'brackets', brackets }, 4000)).toBeCloseTo(100 + 400 + 300);
+  });
+
   it('computes federal income and payroll tax on a salary (US 2026, single)', () => {
     const r = computeScenario(
       scenario([{ id: 'pli_a', name: 'Salary', kind: 'w2', annual: $(100_000) }]),
@@ -107,6 +116,14 @@ describe('tax engine', () => {
         { selfEmployment: true, stateRate: 0 },
       ),
     );
+    // Additional Medicare applies to self-employment income too.
+    const high = computeScenario(
+      scenario([{ id: 'pli_b', name: 'Consulting', kind: '1099', annual: $(400_000) }], {
+        selfEmployment: true,
+        stateRate: 0,
+      }),
+    );
+    expect(tax(high, 'Self-employment Additional Medicare')).toBe($(169_400 * 0.009));
     // Only 34,500 of the wage base is left for SE Social Security.
     expect(tax(both, 'Self-employment Social Security')).toBe($(34_500 * 0.124));
   });
@@ -202,6 +219,20 @@ describe('tax engine', () => {
       );
       const ss = r.taxes.find((t) => t.rule.name === 'Social Security')?.byPerson;
       expect(ss?.map((p) => p.amount)).toEqual([$(100_000 * 0.062), $(55_000 * 0.062)]);
+    });
+
+    it('shares deductions that belong to nobody in proportion to income', () => {
+      const health = {
+        id: 'pli_h',
+        name: 'Family health',
+        annual: $(8_000),
+        pretax: true,
+        reduces: ['wages' as const, 'taxableIncome' as const],
+      };
+      const r = computeScenario(couple(100_000, 60_000, 'w2', [health]));
+      const ss = r.taxes.find((t) => t.rule.name === 'Social Security')?.byPerson;
+      expect(ss?.map((p) => p.taxable)).toEqual([$(95_000), $(57_000)]);
+      expect(r.bases.taxableIncome).toBe($(152_000));
     });
   });
 });

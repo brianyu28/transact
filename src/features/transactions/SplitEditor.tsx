@@ -1,7 +1,7 @@
 import { ActionIcon, Button, Checkbox, Group, Text, TextInput } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { clsx } from 'clsx';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CategorySelect } from '@/components/CategorySelect/CategorySelect';
 import { categoryValue, parseCategoryValue } from '@/components/CategorySelect/categoryValue';
 import { getTransaction } from '@/domain/model';
@@ -19,6 +19,8 @@ interface Row {
   category: string;
   excluded: boolean;
   note: string;
+  /** Not editable here; kept as they are. */
+  tags?: Id[] | undefined;
 }
 
 let nextKey = 1;
@@ -30,22 +32,25 @@ let nextKey = 1;
 export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
   const t = useDocStore((s) => (s.doc ? getTransaction(s.doc, id) : undefined));
   const format = useFormat();
+  const gridRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   const [rows, setRows] = useState<Row[]>(() => {
     if (!t) return [];
     if (t.splits) {
       return t.splits.map((s) => ({
         key: nextKey++,
         id: s.id,
-        amount: centsToInput(Math.abs(s.amount)),
+        amount: centsToInput(Math.abs(s.amount), format.locale),
         category: categoryValue(s.categoryId),
         excluded: s.excluded === true,
         note: s.note ?? '',
+        tags: s.tags,
       }));
     }
     return [
       {
         key: nextKey++,
-        amount: centsToInput(Math.abs(t.amount)),
+        amount: centsToInput(Math.abs(t.amount), format.locale),
         category: categoryValue(t.categoryId),
         excluded: false,
         note: '',
@@ -57,7 +62,9 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
 
   const sign = t.amount < 0 ? -1 : 1;
   const total = Math.abs(t.amount);
-  const parsed = rows.map((r) => (r.amount.trim() === '' ? 0 : parseMoney(r.amount)));
+  const parsed = rows.map((r) =>
+    r.amount.trim() === '' ? 0 : parseMoney(r.amount, format.locale),
+  );
   const valid = parsed.every((c) => c !== null);
   const sum = parsed.reduce<number>((s, c) => s + Math.abs(c ?? 0), 0);
   const remaining = total - sum;
@@ -70,12 +77,21 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
     const kept = rows.filter((_, i) => (parsed[i] ?? 0) !== 0 || rows.length === 1);
     const splits = kept.map((r) => ({
       ...(r.id ? { id: r.id } : {}),
-      amount: sign * Math.abs(parseMoney(r.amount) ?? 0),
+      amount: sign * Math.abs(parseMoney(r.amount, format.locale) ?? 0),
       categoryId: parseCategoryValue(r.category).categoryId ?? undefined,
       excluded: r.excluded,
       note: r.note,
+      tags: r.tags,
     }));
     if (tryRun('setSplits', { id, splits })) onDone();
+  };
+
+  /** Moves focus along before the focused button goes away with its row. */
+  const remove = (index: number) => {
+    const buttons = gridRef.current?.querySelectorAll<HTMLElement>('[data-remove]');
+    const next = rows.length > 2 ? (buttons?.[index + 1] ?? buttons?.[index - 1]) : null;
+    (next ?? addRef.current)?.focus();
+    setRows((rs) => rs.filter((_, i) => i !== index));
   };
 
   return (
@@ -84,7 +100,7 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
         {t.payee || 'Transaction'} · {format.date(t.date)} ·{' '}
         <strong>{format.money(t.amount)}</strong>
       </Text>
-      <div className={styles.grid}>
+      <div className={styles.grid} ref={gridRef}>
         <span className={styles.head}>Amount</span>
         <span className={styles.head}>Category</span>
         <span className={styles.head}>Note</span>
@@ -103,7 +119,7 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
             onRemove={
               rows.length > 1
                 ? () => {
-                    setRows((rs) => rs.filter((x) => x.key !== r.key));
+                    remove(i);
                   }
                 : undefined
             }
@@ -113,6 +129,7 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
       <Group justify="space-between" mt="sm">
         <Group gap="xs">
           <Button
+            ref={addRef}
             size="xs"
             variant="subtle"
             leftSection={<IconPlus size={14} />}
@@ -121,7 +138,7 @@ export function SplitEditor({ id, onDone }: { id: Id; onDone: () => void }) {
                 ...rs,
                 {
                   key: nextKey++,
-                  amount: remaining > 0 ? centsToInput(remaining) : '',
+                  amount: remaining > 0 ? centsToInput(remaining, format.locale) : '',
                   category: '',
                   excluded: false,
                   note: '',
@@ -200,7 +217,7 @@ function SplitRow({
         className={styles.check}
       />
       {onRemove ? (
-        <ActionIcon color="gray" aria-label="Remove split" onClick={onRemove}>
+        <ActionIcon color="gray" data-remove aria-label="Remove split" onClick={onRemove}>
           <IconTrash size={14} />
         </ActionIcon>
       ) : (

@@ -3,9 +3,10 @@ import { IconPencil, IconRotate } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { KeyBinding } from '@/components/KeyBinding/KeyBinding';
 import { COMMAND_GROUPS, COMMANDS, COMMANDS_BY_ID } from '@/keyboard/catalog';
-import { comboFromEvent } from '@/keyboard/keys';
+import { comboFromEvent, worksWhileTyping } from '@/keyboard/keys';
 import { bindingsFor } from '@/keyboard/registry';
 import { prefsStore, usePrefs } from '@/store/prefsStore';
+import { toast } from '@/store/toastStore';
 import styles from './settings.module.scss';
 import local from './KeyboardSettings.module.scss';
 
@@ -22,7 +23,14 @@ export function KeyboardSettings() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let combos: string[] = [];
     const finish = () => {
-      if (combos.length > 0) prefsStore.getState().setKeybinding(recording, [combos.join(' ')]);
+      const binding = combos.join(' ');
+      const command = COMMANDS_BY_ID.get(recording);
+      if (command?.allowInInputs && binding && !worksWhileTyping(binding)) {
+        // It would run instead of typing the letter.
+        toast(`“${command.title}” also works while typing, so its shortcut needs a modifier key.`);
+      } else if (binding) {
+        prefsStore.getState().setKeybinding(recording, [binding]);
+      }
       setRecording(null);
       setCaptured([]);
     };

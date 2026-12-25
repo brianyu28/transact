@@ -18,6 +18,15 @@ export function isISODate(value: unknown): value is ISODate {
   return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo);
 }
 
+/**
+ * A date from a date field, where a two-digit year means this century ("26" arrives as year
+ * 0026). Null if it isn't a date, or its year isn't plausible (outside 1900–2200).
+ */
+export function parseTypedDate(value: string): ISODate | null {
+  const date = value.startsWith('00') ? `20${value.slice(2)}` : value;
+  return isISODate(date) && date >= '1900' && date < '2201' ? date : null;
+}
+
 export function isLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }

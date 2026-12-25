@@ -1,6 +1,7 @@
 import { Button, Group, Modal, Text } from '@mantine/core';
 import { clsx } from 'clsx';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { focusInvalidField } from '@/components/focusInvalidField';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
 import type { PeriodKey } from '@/domain/budgets/periods';
 import type { RolloverRow } from '@/domain/budgets/views';
@@ -56,6 +57,7 @@ function CreatePeriodForm({
   onClose: () => void;
 }) {
   const format = useFormat();
+  const tableRef = useRef<HTMLDivElement>(null);
   const [amounts, setAmounts] = useState<Record<Id, { base: Cents; rollover: Cents }>>(() =>
     Object.fromEntries(
       rows.map((r) => [r.templateLineId, { base: r.defaultAmount, rollover: r.suggested }]),
@@ -83,6 +85,7 @@ function CreatePeriodForm({
   const hasPrevious = rows.some((r) => r.previousRemaining !== null);
 
   const create = () => {
+    if (focusInvalidField(tableRef.current)) return;
     const lines = rows.map((r) => ({
       templateLineId: r.templateLineId,
       base: amounts[r.templateLineId]?.base ?? r.defaultAmount,
@@ -107,7 +110,7 @@ function CreatePeriodForm({
           ? 'Choose how much of last period’s leftover (or overspending) to carry over.'
           : 'Last period wasn’t created, so there’s nothing to roll over.'}
       </Text>
-      <div className={styles.table} role="table">
+      <div className={styles.table} role="table" ref={tableRef}>
         <div className={clsx(styles.row, styles.head)} role="row">
           <span>Line</span>
           <span className={styles.num}>Default</span>

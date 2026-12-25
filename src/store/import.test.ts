@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { findDuplicates } from '@/domain/import/duplicates';
+import { findCounterparts, findDuplicates } from '@/domain/import/duplicates';
 import { buildRows, inferMapping } from '@/domain/import/mapping';
-import { pairTransfers } from '@/domain/import/transfers';
+import { pairTransfers, planImport } from '@/domain/import/transfers';
 import { getTransaction, iterateTransactions } from '@/domain/model';
 import { testDocument } from '@/test/documents';
 import { createDocStore } from './docStore';
@@ -43,7 +43,7 @@ describe('CSV import', () => {
     });
     const rows = buildRows(csv, inferMapping(csv), card, doc());
     const dups = findDuplicates(doc(), s().index!, rows);
-    expect([...dups]).toEqual([[0, [existing]]]);
+    expect([...dups]).toEqual([[0, existing]]);
   });
 
   it('imports rows, with transfers, as one undoable step', () => {
@@ -103,6 +103,45 @@ describe('CSV import', () => {
     });
     // The 03-20 payment is too far from the transfer to be its other side.
     expect(getTransaction(doc(), ids[3]!)?.transfer).toBeUndefined();
+  });
+
+  it('takes one existing transaction for one row, the closest', () => {
+    const t = { accountId: card, date: '2026-03-06', payee: 'Cafe', amount: -400 };
+    const existing = d()('createTransaction', t);
+    const file = [
+      ['Date', 'Description', 'Amount'],
+      ['2026-03-05', 'Cafe', '-4.00'],
+      ['2026-03-06', 'Cafe', '-4.00'],
+    ];
+    const rows = buildRows(file, inferMapping(file), card, doc());
+    expect([...findDuplicates(doc(), s().index!, rows)]).toEqual([[1, existing]]);
+  });
+
+  it('doesn’t add a transfer’s other side again when it is already there', () => {
+    const balance = (id: string) =>
+      [...iterateTransactions(doc())]
+        .filter((t) => t.accountId === id)
+        .reduce((sum, t) => sum + t.amount, 0);
+    const payment = { accountId: checking, date: '2026-03-08', payee: 'CARD EPAY' };
+    const existing = d()('createTransaction', { ...payment, amount: -20000 });
+    const index = s().index!;
+    // The other account's side alone, then with the file holding the existing side as well.
+    for (const file of [bothSides.slice(0, 2), bothSides.slice(0, 4)]) {
+      const rows = buildRows(file, inferMapping(file), null, doc());
+      const pairs = pairTransfers(rows);
+      const skipped = new Set(findDuplicates(doc(), index, rows).keys());
+      const plan = planImport(rows, {
+        skipped,
+        pairs,
+        linked: pairs.filter(([a, b]) => !skipped.has(a) && !skipped.has(b)),
+        unpaired: new Set(),
+        counterparts: findCounterparts(doc(), index, rows),
+      });
+      const [side] = d()('importTransactions', plan);
+      expect(getTransaction(doc(), existing)?.transfer?.peerId).toBe(side);
+      expect([balance(checking), balance(card)]).toEqual([-20000, file.length > 2 ? 19600 : 20000]);
+      s().undo();
+    }
   });
 
   it('refuses transfer pairs that do not balance', () => {

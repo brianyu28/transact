@@ -42,7 +42,7 @@ export const bulkActions = {
     if (ids.length === 0) return;
     const copies = tryDispatch('copyTransactions', { ids, date: today() });
     if (!copies?.length) return;
-    registerStore.setState({ selected: new Set(), activeId: copies[0] ?? null, editing: null });
+    registerStore.setState({ selected: new Set(), activeId: copies[0] ?? null });
     toastWithUndo(
       copies.length === 1
         ? 'Copied to today'
@@ -52,7 +52,7 @@ export const bulkActions = {
   delete(ids: readonly Id[]) {
     if (ids.length === 0) return;
     if (tryRun('deleteTransactions', { ids })) {
-      registerStore.setState({ selected: new Set(), activeId: null });
+      registerStore.setState({ selected: new Set() });
       toastWithUndo(`Deleted ${pluralize(ids.length, 'transaction')}`);
     }
   },

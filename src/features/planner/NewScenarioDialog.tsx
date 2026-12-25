@@ -10,9 +10,12 @@ import {
 } from '@mantine/core';
 import { useState } from 'react';
 import { useLocation } from 'wouter';
+import { focusInvalidField } from '@/components/focusInvalidField';
+import { PercentInput } from '@/components/PercentInput/PercentInput';
 import { usTaxYearFor, type FilingStatus } from '@/domain/planner/taxYears';
 import { dateParts, today } from '@/lib/date';
 import { tryDispatch } from '@/store/actions';
+import { MAX_YEAR, MIN_YEAR } from './years';
 
 export function NewScenarioDialog({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   return (
@@ -25,18 +28,20 @@ export function NewScenarioDialog({ opened, onClose }: { opened: boolean; onClos
 function NewScenarioForm({ onClose }: { onClose: () => void }) {
   const [, navigate] = useLocation();
   const [name, setName] = useState('My income');
-  const [year, setYear] = useState(dateParts(today()).year);
+  const [year, setYear] = useState<number | string>(dateParts(today()).year);
   const [template, setTemplate] = useState<'us' | 'blank'>('us');
   const [filing, setFiling] = useState<FilingStatus>('single');
   const [selfEmployment, setSelfEmployment] = useState(false);
-  const [statePercent, setStatePercent] = useState<number>(5);
+  const [stateRate, setStateRate] = useState(0.05);
+  const validYear =
+    typeof year === 'number' && year >= MIN_YEAR && year <= MAX_YEAR ? year : undefined;
 
   const create = () => {
+    if (validYear === undefined) return;
     const id = tryDispatch('createScenario', {
       name,
-      year,
-      template:
-        template === 'us' ? { filing, selfEmployment, stateRate: statePercent / 100 } : null,
+      year: validYear,
+      template: template === 'us' ? { filing, selfEmployment, stateRate } : null,
     });
     if (id) {
       onClose();
@@ -48,7 +53,7 @@ function NewScenarioForm({ onClose }: { onClose: () => void }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        create();
+        if (!focusInvalidField(e.currentTarget)) create();
       }}
     >
       <TextInput
@@ -63,9 +68,11 @@ function NewScenarioForm({ onClose }: { onClose: () => void }) {
       <NumberInput
         label="Tax year"
         value={year}
-        onChange={(v) => {
-          if (typeof v === 'number') setYear(v);
-        }}
+        onChange={setYear}
+        min={MIN_YEAR}
+        max={MAX_YEAR}
+        clampBehavior="none"
+        error={validYear === undefined ? 'Enter a year' : undefined}
         allowDecimal={false}
         mb="sm"
       />
@@ -75,7 +82,10 @@ function NewScenarioForm({ onClose }: { onClose: () => void }) {
       <SegmentedControl
         fullWidth
         data={[
-          { value: 'us', label: `US tax rules (${String(usTaxYearFor(year).year)})` },
+          {
+            value: 'us',
+            label: `US tax rules (${String(usTaxYearFor(validYear ?? dateParts(today()).year).year)})`,
+          },
           { value: 'blank', label: 'Blank' },
         ]}
         value={template}
@@ -107,17 +117,12 @@ function NewScenarioForm({ onClose }: { onClose: () => void }) {
             }}
             mb="sm"
           />
-          <NumberInput
+          <PercentInput
             label="State income tax (flat rate)"
             description="Use 0 for no state income tax. You can replace it with brackets later."
-            value={statePercent}
-            onChange={(v) => {
-              if (typeof v === 'number') setStatePercent(v);
-            }}
-            suffix="%"
-            min={0}
+            value={stateRate}
+            onChange={setStateRate}
             max={20}
-            decimalScale={3}
             mb="sm"
           />
           <Text size="xs" c="dimmed" mb="sm">

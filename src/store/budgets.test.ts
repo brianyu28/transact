@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { netWorthChanges, incomeVsSpending, reportPeriod } from '@/domain/reports/reports';
 import { budgetView, customBudgetViews, rolloverSuggestions } from '@/domain/budgets/views';
 import { getTransaction } from '@/domain/model';
-import { compileFilter } from '@/domain/transactions/filter';
+import { budgetTerm, compileFilter } from '@/domain/transactions/filter';
 import { runFilter } from '@/domain/transactions/query';
 import { testDocument } from '@/test/documents';
 import { createDocStore } from './docStore';
@@ -316,6 +317,49 @@ describe('budgets end to end', () => {
     expect(names()).toEqual(['c', 'a', 'b']);
   });
 
+  it('counts uncategorized money in as income, in budgets and in reports of any column size', () => {
+    d()('createTemplateLine', {
+      cadence: 'monthly',
+      target: { kind: 'everythingElse' },
+      defaultAmount: 50000,
+    });
+    const uncategorized = { accountId: card, payee: 'P' };
+    d()('createTransaction', { ...uncategorized, date: '2026-03-01', amount: 300000 });
+    d()('createTransaction', { ...uncategorized, date: '2026-03-10', amount: -20000 });
+    expect(view('monthly', '2026-03')).toMatchObject({ income: 300000, totals: { spent: 20000 } });
+    const { columns, from, to } = reportPeriod('2026-03-01', '2026-03-31');
+    const days = incomeVsSpending(doc(), s().index!, columns);
+    const [month] = incomeVsSpending(doc(), s().index!, [{ from, to }]);
+    expect(month).toEqual({ income: 300000, spending: 20000, net: 280000 });
+    expect(days.reduce((sum, day) => sum + day.spending, 0)).toBe(20000);
+  });
+
+  it('puts a balance update on the first of a month in the month before', () => {
+    d()('createSnapshot', { accountId: card, date: '2026-01-15', balance: 1000 });
+    d()('createSnapshot', { accountId: card, date: '2026-03-01', balance: 1500 });
+    const { columns } = reportPeriod('2026-02-01', '2026-03-31');
+    expect(netWorthChanges(doc(), s().index!, columns, '2026-04-30')).toMatchObject([
+      { change: 500, market: 500, saved: 0 },
+      { change: 0, market: 0, saved: 0 },
+    ]);
+  });
+
+  it('leaves spending in a custom budget when it is archived', () => {
+    const everything = { kind: 'everythingElse' as const };
+    d()('createTemplateLine', { cadence: 'monthly', target: everything, defaultAmount: 50000 });
+    spend('2026-03-10', 200, 'Food', ['trip']);
+    const id = d()('createCustomBudget', {
+      name: 'Trip',
+      tagNames: ['trip'],
+      mode: 'any',
+      dateRange: null,
+      lines: [],
+    });
+    d()('setCustomBudgetArchived', { id, archived: true });
+    expect(view('monthly', '2026-03').totals.spent).toBe(0);
+    expect(customBudgetViews(doc(), s().index!, '2026-03-15')[0]?.spent).toBe(20000);
+  });
+
   it('refuses duplicate periods and a second Everything Else line', () => {
     const ee = d()('createTemplateLine', {
       cadence: 'monthly',
@@ -369,5 +413,31 @@ describe('budgets end to end', () => {
     expect(payees('budget:groceries')).toEqual([20]);
     expect(payees('budget:vacation')).toEqual([30]);
     expect(payees('budget:unbudgeted')).toEqual([40]);
+  });
+
+  it('links to exactly one budget line, whatever it and others are called', () => {
+    const line = (cadence: 'monthly' | 'annual', category: string, name: string) => {
+      const target = { kind: 'categories' as const, categoryIds: [cat(category)] };
+      return d()('createTemplateLine', { cadence, target, defaultAmount: 1, name });
+    };
+    const food = line('monthly', 'Food', 'Fun "stuff"');
+    const travel = line('annual', 'Travel', 'Shared');
+    const shopping = line('monthly', 'Shopping', 'Shared');
+    const custom = { mode: 'any' as const, dateRange: null, lines: [] };
+    d()('createCustomBudget', { ...custom, name: 'Fun "stuff" abroad', tagNames: ['away'] });
+    const lines = [{ templateLineId: food, base: 1, rollover: 0 }];
+    const period = d()('createPeriod', { cadence: 'monthly', period: '2026-03', lines });
+    const changes = { name: 'Eating' };
+    d()('setPeriodLine', { periodId: period, templateLineId: food, changes });
+    const a = spend('2026-03-01', 10, 'Food');
+    spend('2026-03-02', 20, 'Food', ['away']);
+    const b = spend('2026-04-02', 20, 'Shopping');
+    const c = spend('2026-03-02', 20, 'Travel');
+    const found = (q: string) =>
+      runFilter(doc(), s().index!, compileFilter(q, doc(), '2026-03-15'));
+    expect(found(budgetTerm(doc(), food, 'Fun "stuff"'))).toEqual([a]);
+    expect(found(budgetTerm(doc(), food, 'Eating'))).toEqual([a]);
+    expect(found(budgetTerm(doc(), shopping, 'Shared'))).toEqual([b]);
+    expect(found(budgetTerm(doc(), travel, 'Shared'))).toEqual([c]);
   });
 });

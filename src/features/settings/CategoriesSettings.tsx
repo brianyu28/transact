@@ -279,6 +279,12 @@ function AddCategoryDialog({
   );
 }
 
+/** What was picked in a dialog, and the category it was picked for. */
+interface Choice {
+  for: Id;
+  value: string;
+}
+
 function MoveCategoryDialog({
   node,
   nodes,
@@ -288,8 +294,9 @@ function MoveCategoryDialog({
   nodes: readonly CategoryNode[];
   onClose: () => void;
 }) {
-  const [target, setTarget] = useState<string>('__top');
+  const [choice, setChoice] = useState<Choice | null>(null);
   if (!node) return <Modal opened={false} onClose={onClose} title="" />;
+  const target = choice?.for === node.category.id ? choice.value : '__top';
   const options = [
     { value: '__top', label: '(Top level)' },
     ...nodes
@@ -307,7 +314,7 @@ function MoveCategoryDialog({
         value={target}
         allowDeselect={false}
         onChange={(v) => {
-          if (v) setTarget(v);
+          if (v) setChoice({ for: node.category.id, value: v });
         }}
         mb="sm"
       />
@@ -342,8 +349,10 @@ function DeleteCategoryDialog({
   usage: number;
   onClose: () => void;
 }) {
-  const [reassign, setReassign] = useState<string>('__none');
+  const [choice, setChoice] = useState<Choice | null>(null);
   if (!node) return <Modal opened={false} onClose={onClose} title="" />;
+  // Only offered when there are transactions to move.
+  const reassign = usage > 0 && choice?.for === node.category.id ? choice.value : '__none';
   const options = [
     { value: '__none', label: 'Leave uncategorized' },
     ...nodes
@@ -368,7 +377,7 @@ function DeleteCategoryDialog({
           value={reassign}
           allowDeselect={false}
           onChange={(v) => {
-            if (v) setReassign(v);
+            if (v) setChoice({ for: node.category.id, value: v });
           }}
           mb="sm"
         />

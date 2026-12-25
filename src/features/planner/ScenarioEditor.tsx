@@ -1,16 +1,9 @@
-import {
-  ActionIcon,
-  Button,
-  Checkbox,
-  MultiSelect,
-  Select,
-  TextInput,
-  Tooltip,
-} from '@mantine/core';
+import { ActionIcon, Button, Checkbox, MultiSelect, Select, Tooltip } from '@mantine/core';
 import { IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import { clsx } from 'clsx';
 import { useState } from 'react';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
+import { TextField } from '@/components/TextField/TextField';
 import { TAX_BASE_LABELS, type PlannerResult, type TaxBase } from '@/domain/planner/engine';
 import type { PlannerScenario, TaxRule } from '@/domain/schema/types';
 import { useFormat } from '@/hooks/useFormat';
@@ -45,9 +38,7 @@ export function ScenarioEditor({
 }) {
   const format = useFormat();
   const [editingRule, setEditingRule] = useState<TaxRule | null>(null);
-  const save = (changes: ScenarioChanges) => {
-    tryRun('updateScenario', { id: scenario.id, changes });
-  };
+  const save = (changes: ScenarioChanges) => tryRun('updateScenario', { id: scenario.id, changes });
   const { incomes, deductions, taxes } = scenario;
   const people = scenario.people ?? [];
   const hasPeople = people.length > 0;
@@ -114,15 +105,13 @@ export function ScenarioEditor({
           )}
           {people.map((p, i) => (
             <span key={p.id} className={styles.person}>
-              <TextInput
+              <TextField
                 size="xs"
                 aria-label="Person name"
-                defaultValue={p.name}
+                value={p.name}
                 w={130}
-                onBlur={(e) => {
-                  const name = e.currentTarget.value.trim();
-                  if (name && name !== p.name)
-                    save({ people: people.map((x, j) => (j === i ? { ...x, name } : x)) });
+                onCommit={(name) => {
+                  save({ people: people.map((x, j) => (j === i ? { ...x, name } : x)) });
                 }}
               />
               <ActionIcon
@@ -145,11 +134,12 @@ export function ScenarioEditor({
                 id: newId('plannerItem'),
                 name: `Person ${String(people.length + 1)}`,
               };
-              // Adding the first person: existing incomes become theirs.
+              // Adding the first person: existing incomes and deductions become theirs.
               if (!hasPeople) {
                 save({
                   people: [person],
                   incomes: incomes.map((x) => withPerson(x, person.id)),
+                  deductions: deductions.map((x) => withPerson(x, person.id)),
                 });
               } else {
                 save({ people: [...people, person] });
@@ -192,15 +182,13 @@ export function ScenarioEditor({
             {includeBox(income.name, !income.disabled, (enabled) => {
               save({ incomes: incomes.map((x, j) => (j === i ? withEnabled(x, enabled) : x)) });
             })}
-            <TextInput
+            <TextField
               size="xs"
               variant="unstyled"
               aria-label="Income name"
-              defaultValue={income.name}
-              onBlur={(e) => {
-                const name = e.currentTarget.value.trim();
-                if (name && name !== income.name)
-                  save({ incomes: incomes.map((x, j) => (j === i ? { ...x, name } : x)) });
+              value={income.name}
+              onCommit={(name) => {
+                save({ incomes: incomes.map((x, j) => (j === i ? { ...x, name } : x)) });
               }}
             />
             {hasPeople &&
@@ -296,15 +284,13 @@ export function ScenarioEditor({
                 deductions: deductions.map((x, j) => (j === i ? withEnabled(x, enabled) : x)),
               });
             })}
-            <TextInput
+            <TextField
               size="xs"
               variant="unstyled"
               aria-label="Deduction name"
-              defaultValue={d.name}
-              onBlur={(e) => {
-                const name = e.currentTarget.value.trim();
-                if (name && name !== d.name)
-                  save({ deductions: deductions.map((x, j) => (j === i ? { ...x, name } : x)) });
+              value={d.name}
+              onCommit={(name) => {
+                save({ deductions: deductions.map((x, j) => (j === i ? { ...x, name } : x)) });
               }}
             />
             {hasPeople &&
@@ -474,7 +460,6 @@ export function ScenarioEditor({
               base: 'taxableIncome',
               schedule: { kind: 'flat', rate: 0.05 },
             };
-            save({ taxes: [...taxes, rule] });
             setEditingRule(rule);
           }}
         >
@@ -516,7 +501,10 @@ export function ScenarioEditor({
         rule={editingRule}
         rules={taxes}
         onSave={(rule) => {
-          save({ taxes: taxes.map((t) => (t.id === rule.id ? rule : t)) });
+          const exists = taxes.some((t) => t.id === rule.id);
+          return save({
+            taxes: exists ? taxes.map((t) => (t.id === rule.id ? rule : t)) : [...taxes, rule],
+          });
         }}
         onClose={() => {
           setEditingRule(null);

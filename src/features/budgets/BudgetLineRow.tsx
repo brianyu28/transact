@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Modal, TextInput, Tooltip } from '@mantine/core';
+import { ActionIcon, Button, Modal, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconChevronRight, IconListDetails, IconNote, IconTrash } from '@tabler/icons-react';
 import { clsx } from 'clsx';
@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { CategoryMultiSelect } from '@/components/CategoryMultiSelect/CategoryMultiSelect';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
 import { NoteButton } from '@/components/NoteButton/NoteButton';
+import { TextField } from '@/components/TextField/TextField';
 import { summarizePlan } from '@/domain/budgets/plan';
 import type { BudgetTarget, Cents, Id, PlanItem } from '@/domain/schema/types';
 import { EDITOR_SHEET_QUERY, PHONE_QUERY } from '@/features/transactions/media';
@@ -27,7 +28,7 @@ export interface BudgetLineRowProps {
   onName: (name: string) => void;
   onAmount: (cents: Cents) => void;
   onNote: (note: string) => void;
-  onPlan: (plan: PlanItem[]) => void;
+  onPlan: (plan: PlanItem[], budget?: Cents) => void;
   onDelete: () => void;
   deleteLabel: string;
   /** The extra column (rollover policy or amount). */
@@ -90,16 +91,14 @@ function NameField({
   label?: string;
 }) {
   return (
-    <TextInput
+    <TextField
       size="xs"
       {...props}
       aria-label="Line name"
       placeholder={label}
-      defaultValue={name ?? ''}
-      onBlur={(e) => {
-        const next = e.currentTarget.value;
-        if (next !== (name ?? '')) onName(next);
-      }}
+      value={name ?? ''}
+      allowEmpty
+      onCommit={onName}
     />
   );
 }
@@ -131,7 +130,6 @@ function DesktopRow(props: BudgetLineRowProps) {
           subject={label}
           per={props.per}
           onSave={props.onPlan}
-          onSetBudget={props.onAmount}
         />
         <Tooltip label={props.deleteLabel}>
           <ActionIcon
@@ -227,7 +225,6 @@ function CompactRow(props: BudgetLineRowProps) {
               subject={label}
               per={props.per}
               onSave={props.onPlan}
-              onSetBudget={props.onAmount}
               labeled
             />
           </div>

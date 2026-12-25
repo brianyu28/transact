@@ -168,7 +168,7 @@ function CustomBudgetCard({
             <Menu.Item
               leftSection={<IconListDetails size={14} />}
               onClick={() => {
-                filterRegisterToBudget(budget.name);
+                filterRegisterToBudget(budget);
                 navigate('/transactions');
               }}
             >

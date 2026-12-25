@@ -1,7 +1,17 @@
-import { original } from 'immer';
+import { original, type Draft } from 'immer';
 import { getTransaction, iterateTransactions, type DocModel } from '../model';
+import { LIMITS } from '../schema/limits';
 import type { Id, Tag } from '../schema/types';
-import { applyChanges, CommandError, defineCommand, required, tombstone } from './define';
+import {
+  applyChanges,
+  checkName,
+  checkText,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+  type CommandContext,
+} from './define';
 
 function assertUniqueName(tags: Record<Id, Tag>, name: string, exceptId?: Id) {
   const lower = name.toLowerCase();
@@ -10,11 +20,32 @@ function assertUniqueName(tags: Record<Id, Tag>, name: string, exceptId?: Id) {
   }
 }
 
+/** Ids of the tags with these names (without regard to case), creating the ones that are missing. */
+export function resolveTagNames(
+  draft: Draft<DocModel>,
+  names: readonly string[],
+  { now, newId }: CommandContext,
+): Id[] {
+  const byName = new Map(Object.values(draft.tags).map((t) => [t.name.toLowerCase(), t.id]));
+  const ids = new Set<Id>();
+  for (const raw of names) {
+    if (!raw.trim()) continue;
+    const name = checkName(raw, 'Tag name');
+    let id = byName.get(name.toLowerCase());
+    if (!id) {
+      id = newId('tag');
+      draft.tags[id] = { id, name, updatedAt: now };
+      byName.set(name.toLowerCase(), id);
+    }
+    ids.add(id);
+  }
+  return [...ids];
+}
+
 export const createTag = defineCommand<{ name: string }, Id>({
   label: 'Add tag',
   run(draft, { name }, { now, newId }) {
-    const trimmed = name.trim();
-    if (!trimmed) throw new CommandError('Tag name is required.');
+    const trimmed = checkName(name, 'Tag name');
     assertUniqueName(draft.tags, trimmed);
     const tag: Tag = { id: newId('tag'), name: trimmed, updatedAt: now };
     draft.tags[tag.id] = tag;
@@ -29,14 +60,13 @@ export const updateTag = defineCommand<{
   label: 'Edit tag',
   run(draft, { id, changes }, { now }) {
     const tag = required(draft.tags[id], 'Tag');
-    if (changes.name !== undefined) {
-      const trimmed = changes.name.trim();
-      if (!trimmed) throw new CommandError('Tag name is required.');
-      assertUniqueName(draft.tags, trimmed, id);
-    }
+    const name = changes.name === undefined ? undefined : checkName(changes.name, 'Tag name');
+    if (name !== undefined) assertUniqueName(draft.tags, name, id);
     applyChanges(tag, {
-      ...(changes.name !== undefined ? { name: changes.name.trim() } : {}),
-      ...('color' in changes ? { color: changes.color } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...('color' in changes
+        ? { color: checkText(changes.color ?? '', 'The color', LIMITS.tagColor) || undefined }
+        : {}),
       ...('archived' in changes ? { archived: changes.archived } : {}),
     });
     tag.updatedAt = now;

@@ -1,7 +1,20 @@
 import { original } from 'immer';
 import { iterateTransactions, type DocModel } from '../model';
+import { LIMITS } from '../schema/limits';
 import type { Account, AccountType, Id } from '../schema/types';
-import { applyChanges, CommandError, defineCommand, required, tombstone } from './define';
+import {
+  applyChanges,
+  checkName,
+  checkNote,
+  checkText,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+} from './define';
+
+const checkInstitution = (value: string | undefined) =>
+  checkText(value ?? '', 'The institution', LIMITS.institution) || undefined;
 
 export const createAccount = defineCommand<
   { name: string; type: AccountType; institution?: string },
@@ -12,12 +25,12 @@ export const createAccount = defineCommand<
     const order = Math.max(-1, ...Object.values(draft.accounts).map((a) => a.order)) + 1;
     const account: Account = {
       id: newId('account'),
-      name: name.trim(),
+      name: checkName(name, 'Account name'),
       type,
       order,
       updatedAt: now,
     };
-    if (institution?.trim()) account.institution = institution.trim();
+    applyChanges(account, { institution: checkInstitution(institution) });
     draft.accounts[account.id] = account;
     return account.id;
   },
@@ -33,10 +46,9 @@ export const updateAccount = defineCommand<{ id: Id; changes: AccountChanges }>(
     const account = required(draft.accounts[id], 'Account');
     applyChanges(account, {
       ...changes,
-      ...(changes.name !== undefined ? { name: changes.name.trim() } : {}),
-      ...(changes.institution !== undefined
-        ? { institution: changes.institution.trim() || undefined }
-        : {}),
+      ...(changes.name !== undefined ? { name: checkName(changes.name, 'Account name') } : {}),
+      ...('institution' in changes ? { institution: checkInstitution(changes.institution) } : {}),
+      ...('note' in changes ? { note: checkNote(changes.note) } : {}),
     });
     account.updatedAt = now;
   },

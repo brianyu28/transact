@@ -15,7 +15,8 @@
  *
  * Households: incomes and deductions can belong to a person. "Per person" rules (Social
  * Security, Medicare, self-employment tax) run on each person's own bases, with the cap
- * and threshold applied per person, and are summed. Other rules (income tax, Additional
+ * and threshold applied per person, and are summed. Deductions that belong to nobody are
+ * shared in proportion to income. Other rules (income tax, Additional
  * Medicare for joint filers) run on the household's combined bases.
  */
 import type { Cents, Id, PlannerScenario, TaxRule } from '../schema/types';
@@ -61,7 +62,11 @@ export function applySchedule(schedule: TaxRule['schedule'], amount: number): nu
   if (schedule.kind === 'flat') return amount * schedule.rate;
   let tax = 0;
   let lower = 0;
-  for (const bracket of schedule.brackets) {
+  // In order of their limits, however they were entered.
+  const brackets = [...schedule.brackets].sort(
+    (a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity) || 0,
+  );
+  for (const bracket of brackets) {
     const upper = bracket.upTo ?? Infinity;
     if (amount > lower) tax += (Math.min(amount, upper) - lower) * bracket.rate;
     if (amount <= upper) break;
@@ -142,14 +147,28 @@ function compute(
   const gross = byKind.w2 + byKind['1099'] + byKind.other;
   let pretax = 0;
   let posttax = 0;
+  const shared: PlannerScenario['deductions'] = [];
   for (const d of scenario.deductions) {
     if (!d.pretax) {
       posttax += d.annual;
       continue;
     }
     pretax += d.annual;
-    const b = groupBases(groupOf(d.person));
+    const group = groupOf(d.person);
+    if (group === UNASSIGNED) {
+      shared.push(d);
+      continue;
+    }
+    const b = groupBases(group);
     for (const base of d.reduces) b[base] = Math.max(0, b[base] - d.annual);
+  }
+  // Nobody's in particular: everyone's share follows what is left of their own income.
+  for (const d of shared) {
+    for (const base of d.reduces) {
+      const total = [...groups.values()].reduce((sum, b) => sum + b[base], 0);
+      const left = total > 0 ? Math.max(0, 1 - d.annual / total) : 0;
+      for (const b of groups.values()) b[base] *= left;
+    }
   }
   const household: Bases = { gross: 0, wages: 0, seEarnings: 0, taxableIncome: 0 };
   for (const b of groups.values())

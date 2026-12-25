@@ -5,27 +5,28 @@ import {
   Group,
   Modal,
   MultiSelect,
-  NumberInput,
   SegmentedControl,
   Select,
   Text,
   TextInput,
 } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { focusInvalidField } from '@/components/focusInvalidField';
 import { MoneyInput } from '@/components/MoneyInput/MoneyInput';
+import { PercentInput } from '@/components/PercentInput/PercentInput';
 import { TAX_BASE_LABELS, type TaxBase } from '@/domain/planner/engine';
 import type { TaxRule } from '@/domain/schema/types';
 import styles from './TaxRuleDialog.module.scss';
 
 const BASES = Object.entries(TAX_BASE_LABELS).map(([value, label]) => ({ value, label }));
-const pct = (rate: number) => Math.round(rate * 100_000) / 1000;
 
 interface TaxRuleDialogProps {
   rule: TaxRule | null;
   /** All rules in the scenario (for "less other taxes"). */
   rules: readonly TaxRule[];
-  onSave: (rule: TaxRule) => void;
+  /** Returns whether it was saved; the dialog stays open if not. */
+  onSave: (rule: TaxRule) => boolean;
   onClose: () => void;
 }
 
@@ -53,9 +54,10 @@ function TaxRuleForm({
 }: {
   rule: TaxRule;
   rules: readonly TaxRule[];
-  onSave: (r: TaxRule) => void;
+  onSave: (r: TaxRule) => boolean;
   onClose: () => void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<TaxRule>(rule);
   const set = (patch: Partial<TaxRule>) => {
     setDraft((d) => ({ ...d, ...patch }));
@@ -86,11 +88,12 @@ function TaxRuleForm({
   const schedule = draft.schedule;
 
   return (
-    <div className={styles.form}>
+    <div className={styles.form} ref={rootRef}>
       <Group grow>
         <TextInput
           label="Name"
           value={draft.name}
+          error={draft.name.trim() ? undefined : 'Enter a name'}
           onChange={(e) => {
             set({ name: e.currentTarget.value });
           }}
@@ -106,18 +109,14 @@ function TaxRuleForm({
         />
       </Group>
       <Group grow align="flex-start">
-        <NumberInput
+        <PercentInput
           label="Percent of earnings taxed"
           description="e.g. 92.35% for self-employment"
-          value={pct(draft.baseFactor ?? 1)}
-          suffix="%"
-          decimalScale={3}
-          min={0}
-          max={100}
-          onChange={(v) => {
-            if (typeof v !== 'number') return;
-            if (v === 100) unset('baseFactor');
-            else set({ baseFactor: v / 100 });
+          value={draft.baseFactor ?? 1}
+          allowZero={false}
+          onChange={(baseFactor) => {
+            if (baseFactor === 1) unset('baseFactor');
+            else set({ baseFactor });
           }}
         />
         {optionalMoney('deduction', 'Deduction', 'Subtracted first, e.g. the standard deduction')}
@@ -191,16 +190,12 @@ function TaxRuleForm({
           mb="xs"
         />
         {schedule.kind === 'flat' ? (
-          <NumberInput
+          <PercentInput
             aria-label="Rate"
-            value={pct(schedule.rate)}
-            suffix="%"
-            decimalScale={3}
-            min={0}
-            max={100}
+            value={schedule.rate}
             w={140}
-            onChange={(v) => {
-              if (typeof v === 'number') set({ schedule: { kind: 'flat', rate: v / 100 } });
+            onChange={(rate) => {
+              set({ schedule: { kind: 'flat', rate } });
             }}
           />
         ) : (
@@ -218,16 +213,12 @@ function TaxRuleForm({
               const last = i === schedule.brackets.length - 1;
               return (
                 <div key={i} className={styles.bracket}>
-                  <NumberInput
+                  <PercentInput
                     size="xs"
                     aria-label="Rate"
-                    value={pct(b.rate)}
-                    suffix="%"
-                    decimalScale={3}
-                    min={0}
-                    max={100}
-                    onChange={(v) => {
-                      if (typeof v === 'number') update({ rate: v / 100 });
+                    value={b.rate}
+                    onChange={(rate) => {
+                      update({ rate });
                     }}
                   />
                   <span className={styles.bracketText}>
@@ -240,6 +231,7 @@ function TaxRuleForm({
                       size="xs"
                       aria-label="Up to"
                       value={b.upTo ?? 0}
+                      error={(b.upTo ?? 0) <= lower ? 'Must be higher than the last' : undefined}
                       onCommit={(upTo) => {
                         update({ upTo });
                       }}
@@ -287,8 +279,8 @@ function TaxRuleForm({
         </Button>
         <Button
           onClick={() => {
-            onSave(draft);
-            onClose();
+            if (focusInvalidField(rootRef.current)) return;
+            if (onSave({ ...draft, name: draft.name.trim() })) onClose();
           }}
         >
           Save rule

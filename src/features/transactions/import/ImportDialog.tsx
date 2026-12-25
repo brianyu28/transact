@@ -1,9 +1,10 @@
 import { Modal } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useMemo, useState } from 'react';
-import { findDuplicates } from '@/domain/import/duplicates';
+import type { CsvFile } from '@/domain/import/csv';
+import { findCounterparts, findDuplicates } from '@/domain/import/duplicates';
 import { buildRows, inferMapping, type ImportMapping } from '@/domain/import/mapping';
-import { pairTransfers } from '@/domain/import/transfers';
+import { pairTransfers, planImport } from '@/domain/import/transfers';
 import type { Id } from '@/domain/schema/types';
 import { tryDispatch, toastWithUndo } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
@@ -13,13 +14,14 @@ import { ReviewStep } from './ReviewStep';
 
 interface ImportDialogProps {
   fileName: string;
-  rows: string[][];
+  csv: CsvFile;
   defaultAccountId: Id | null;
   onClose: () => void;
 }
 
 /** CSV import: map the columns, then review (duplicates, unmatched categories) and import. */
-export function ImportDialog({ fileName, rows, defaultAccountId, onClose }: ImportDialogProps) {
+export function ImportDialog({ fileName, csv, defaultAccountId, onClose }: ImportDialogProps) {
+  const { rows, lines } = csv;
   const phone = useMediaQuery(PHONE_QUERY);
   const doc = useDocStore((s) => s.doc);
   const index = useDocStore((s) => s.index);
@@ -32,14 +34,19 @@ export function ImportDialog({ fileName, rows, defaultAccountId, onClose }: Impo
   const [unpaired, setUnpaired] = useState<ReadonlySet<number>>(new Set());
 
   const built = useMemo(
-    () => (doc ? buildRows(rows, mapping, accountId, doc) : []),
-    [rows, mapping, accountId, doc],
+    () => (doc ? buildRows(rows, mapping, accountId, doc, lines) : []),
+    [rows, lines, mapping, accountId, doc],
   );
   const duplicates = useMemo(
     () =>
+      step === 'review' && doc && index ? findDuplicates(doc, index, built) : new Map<number, Id>(),
+    [step, doc, index, built],
+  );
+  const counterparts = useMemo(
+    () =>
       step === 'review' && doc && index
-        ? findDuplicates(doc, index, built)
-        : new Map<number, Id[]>(),
+        ? findCounterparts(doc, index, built)
+        : new Map<number, Id>(),
     [step, doc, index, built],
   );
 
@@ -57,30 +64,8 @@ export function ImportDialog({ fileName, rows, defaultAccountId, onClose }: Impo
   };
 
   const importRows = () => {
-    const inPair = new Set(linked.flat());
-    const position = new Map<number, number>();
-    const rowsToImport = built.flatMap((r, i) => {
-      if (r.problems.length || skipped.has(i) || !r.accountId || !r.date || r.amount === null)
-        return [];
-      position.set(i, position.size);
-      return [
-        {
-          accountId: r.accountId,
-          date: r.date,
-          payee: r.payee,
-          amount: r.amount,
-          ...(r.note ? { note: r.note } : {}),
-          ...(r.categoryId && !inPair.has(i) ? { categoryId: r.categoryId } : {}),
-          ...(r.transferAccountId && !inPair.has(i)
-            ? { transferAccountId: r.transferAccountId }
-            : {}),
-        },
-      ];
-    });
-    const transfers = linked.map(
-      ([a, b]) => [position.get(a) as number, position.get(b) as number] as const,
-    );
-    const ids = tryDispatch('importTransactions', { rows: rowsToImport, transfers });
+    const plan = planImport(built, { skipped, pairs, linked, unpaired, counterparts });
+    const ids = tryDispatch('importTransactions', plan);
     if (ids) {
       toastWithUndo(`Imported ${ids.length} transaction${ids.length === 1 ? '' : 's'}`);
       onClose();
@@ -113,6 +98,7 @@ export function ImportDialog({ fileName, rows, defaultAccountId, onClose }: Impo
           duplicates={duplicates}
           pairs={pairs}
           linked={linked}
+          counterparts={counterparts}
           unpaired={unpaired}
           onUnpairedChange={setUnpaired}
           skipped={skipped}

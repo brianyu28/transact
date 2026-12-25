@@ -14,6 +14,7 @@
 import { z } from 'zod';
 import { isCents } from '@/lib/money';
 import { isISODate } from '@/lib/date';
+import { LIMITS } from './limits';
 import { CURRENT_SCHEMA_VERSION } from './version';
 
 // ── Primitives ───────────────────────────────────────────────────────────────
@@ -24,8 +25,8 @@ export const CentsSchema = z
   .refine((v) => isCents(v), 'Must be an integer number of cents');
 export const ISODateSchema = z.string().refine((v) => isISODate(v), 'Must be a YYYY-MM-DD date');
 export const TimestampSchema = z.iso.datetime({ offset: true });
-const NameSchema = z.string().trim().min(1).max(200);
-const NoteSchema = z.string().max(10_000);
+const NameSchema = z.string().trim().min(1).max(LIMITS.name);
+const NoteSchema = z.string().max(LIMITS.note);
 
 // ── File settings (shared by every device that opens the file) ──────────────
 
@@ -49,7 +50,7 @@ export const FileSettingsSchema = z.object({
     defaultRolloverPolicy: RolloverPolicySchema,
   }),
   /** Days before/after a statement period in which transactions are offered for reconciling. */
-  reconcileGraceDays: z.number().int().min(0).max(60),
+  reconcileGraceDays: z.number().int().min(0).max(LIMITS.graceDays),
 });
 
 // ── Accounts, categories, tags ───────────────────────────────────────────────
@@ -70,7 +71,7 @@ export const AccountSchema = z.object({
   id: IdSchema,
   name: NameSchema,
   type: AccountTypeSchema,
-  institution: z.string().max(200).optional(),
+  institution: z.string().max(LIMITS.institution).optional(),
   note: NoteSchema.optional(),
   closed: z.literal(true).optional(),
   order: z.number(),
@@ -93,7 +94,7 @@ export const CategorySchema = z.object({
 export const TagSchema = z.object({
   id: IdSchema,
   name: NameSchema,
-  color: z.string().max(32).optional(),
+  color: z.string().max(LIMITS.tagColor).optional(),
   archived: z.literal(true).optional(),
   updatedAt: TimestampSchema,
 });
@@ -114,7 +115,7 @@ export const TransactionSchema = z
     id: IdSchema,
     accountId: IdSchema,
     date: ISODateSchema,
-    payee: z.string().max(500),
+    payee: z.string().max(LIMITS.payee),
     amount: CentsSchema,
     /** The normal (unsplit) case. Must be absent when `splits` is present. */
     categoryId: IdSchema.optional(),
@@ -188,13 +189,13 @@ export const BudgetTargetSchema = z.discriminatedUnion('kind', [
  * the budgeted amount, and isn't copied into created periods.
  */
 export const PlanItemSchema = z.object({
-  label: z.string().max(200),
+  label: z.string().max(LIMITS.name),
   amount: CentsSchema,
 });
 
 export const TemplateLineSchema = z.object({
   id: IdSchema,
-  name: z.string().max(200).optional(),
+  name: z.string().max(LIMITS.name).optional(),
   cadence: BudgetTierSchema,
   target: BudgetTargetSchema,
   defaultAmount: CentsSchema,
@@ -214,7 +215,7 @@ export const BudgetPeriodSchema = z.object({
   lines: z.array(
     z.object({
       templateLineId: IdSchema,
-      name: z.string().max(200).optional(),
+      name: z.string().max(LIMITS.name).optional(),
       target: BudgetTargetSchema,
       base: CentsSchema,
       rollover: CentsSchema,
@@ -241,7 +242,7 @@ export const CustomBudgetSchema = z.object({
   lines: z.array(
     z.object({
       id: IdSchema,
-      name: z.string().max(200),
+      name: z.string().max(LIMITS.name),
       target: BudgetTargetSchema,
       amount: CentsSchema,
       plan: z.array(PlanItemSchema).optional(),

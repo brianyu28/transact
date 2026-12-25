@@ -131,6 +131,9 @@ describe('reports', () => {
       from: '2025-01-01',
       to: '2025-11-26',
     });
+    // Also when today happens to end a month.
+    const quarter = reportPeriod('2026-01-01', '2026-03-31', 'year-to-date');
+    expect(previousSpan(quarter)).toEqual({ from: '2025-01-01', to: '2025-03-31' });
   });
 
   it('counts only transactions inside a partial span', () => {

@@ -5,8 +5,8 @@
  */
 import type { DocIndex } from '../aggregates/docIndex';
 import { getTransaction, type DocModel } from '../model';
-import type { Id } from '../schema/types';
-import { addDays } from '@/lib/date';
+import type { Id, Transaction } from '../schema/types';
+import { addDays, diffDays } from '@/lib/date';
 import type { ImportRow } from './mapping';
 
 /** How many days apart a duplicate's date may be (banks post a few days after the purchase). */
@@ -80,35 +80,104 @@ export function similarPayees(a: string, b: string): boolean {
   return dice(la, lb) >= 0.5;
 }
 
+interface Candidates {
+  /** Closest date first. */
+  ids: Id[];
+  /** Days between the row and the closest one. */
+  gap: number;
+}
+
+/** The transactions in an account, dated near an importable row, that `accepts` allows for it. */
+function candidates(
+  doc: DocModel,
+  index: DocIndex,
+  row: ImportRow,
+  accountId: Id | null | undefined,
+  accepts: (t: Transaction) => boolean,
+): Candidates {
+  const { date } = row;
+  if (row.problems.length || !date || row.amount === null || !accountId) return { ids: [], gap: 0 };
+  const gap = (id: Id) => Math.abs(diffDays(getTransaction(doc, id)?.date ?? date, date));
+  const ids = index
+    .idsInRange(addDays(date, -DUPLICATE_DAYS), addDays(date, DUPLICATE_DAYS), accountId)
+    .filter((id) => {
+      const t = getTransaction(doc, id);
+      return t !== undefined && accepts(t);
+    })
+    .sort((a, b) => gap(a) - gap(b));
+  return { ids, gap: gap(ids[0] ?? '') };
+}
+
 /**
- * For each importable row, the existing transactions it may duplicate (only rows with at
- * least one candidate are in the map), keyed by the row's position in `rows`.
+ * Gives each row at most one of its candidates and each candidate to at most one row, for as
+ * many rows as possible; rows with a candidate on a closer date come first.
+ */
+function matchOnce(options: readonly Candidates[]): Map<number, Id> {
+  const rowOf = new Map<Id, number>();
+  const assign = (row: number, tried: Set<Id>): boolean => {
+    for (const id of options[row]?.ids ?? []) {
+      if (tried.has(id)) continue;
+      tried.add(id);
+      const other = rowOf.get(id);
+      if (other === undefined || assign(other, tried)) {
+        rowOf.set(id, row);
+        return true;
+      }
+    }
+    return false;
+  };
+  const order = [...options.keys()].filter((row) => options[row]?.ids.length);
+  const gap = (row: number) => options[row]?.gap ?? 0;
+  for (const row of order.sort((a, b) => gap(a) - gap(b))) assign(row, new Set());
+  return new Map([...rowOf].map(([id, row]) => [row, id] as const).sort(([a], [b]) => a - b));
+}
+
+/**
+ * The existing transaction each importable row probably duplicates, keyed by the row's
+ * position in `rows`. One existing transaction stands for one row, so two equal purchases
+ * aren't both taken for the one already there.
  */
 export function findDuplicates(
   doc: DocModel,
   index: DocIndex,
   rows: readonly ImportRow[],
-): Map<number, Id[]> {
-  const out = new Map<number, Id[]>();
-  rows.forEach((row, i) => {
-    if (row.problems.length || !row.date || row.amount === null || !row.accountId) return;
-    const ids = index
-      .idsInRange(
-        addDays(row.date, -DUPLICATE_DAYS),
-        addDays(row.date, DUPLICATE_DAYS),
+): Map<number, Id> {
+  return matchOnce(
+    rows.map((row) =>
+      candidates(
+        doc,
+        index,
+        row,
         row.accountId,
-      )
-      .filter((id) => {
-        const t = getTransaction(doc, id);
-        if (t === undefined || t.amount !== row.amount) return false;
-        // Banks describe transfers differently on each side, so payees don't decide those.
-        return (
-          row.transferAccountId !== undefined ||
-          t.transfer !== undefined ||
-          similarPayees(t.payee, row.payee)
-        );
-      });
-    if (ids.length) out.set(i, ids);
-  });
-  return out;
+        (t) =>
+          t.amount === row.amount &&
+          // Banks describe transfers differently on each side, so payees don't decide those.
+          (row.transferAccountId !== undefined ||
+            t.transfer !== undefined ||
+            similarPayees(t.payee, row.payee)),
+      ),
+    ),
+  );
+}
+
+/**
+ * For rows that are transfers, the existing transaction in the other account that is the
+ * other side but isn't linked to anything yet.
+ */
+export function findCounterparts(
+  doc: DocModel,
+  index: DocIndex,
+  rows: readonly ImportRow[],
+): Map<number, Id> {
+  return matchOnce(
+    rows.map((row) =>
+      candidates(
+        doc,
+        index,
+        row,
+        row.transferAccountId,
+        (t) => t.amount === -(row.amount ?? 0) && !t.transfer && !t.splits,
+      ),
+    ),
+  );
 }

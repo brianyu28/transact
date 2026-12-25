@@ -21,6 +21,7 @@ const ROLE_OPTIONS: { value: ColumnRole; label: string }[] = [
   { value: 'amount', label: 'Amount (signed)' },
   { value: 'debit', label: 'Money out (debit)' },
   { value: 'credit', label: 'Money in (credit)' },
+  { value: 'direction', label: 'Debit or credit' },
   { value: 'category', label: 'Category' },
   { value: 'account', label: 'Account' },
   { value: 'note', label: 'Note' },

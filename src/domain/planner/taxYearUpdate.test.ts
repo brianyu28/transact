@@ -70,7 +70,8 @@ describe('tax year update', () => {
       usTaxRules({ filing: 'mfj', selfEmployment: true, stateRate: 0 }, 2026, newId),
     );
     const plan = planTaxYearUpdate(joint, 2027)!;
-    expect(plan.updates).toHaveLength(joint.length);
+    // All but Additional Medicare on self-employment income, which has no yearly figures.
+    expect(plan.updates).toHaveLength(joint.length - 1);
     const updated = applyTaxYearUpdate(joint, plan, new Set());
     const federal = byName(updated, 'Federal income tax');
     expect(federal.deduction).toBe(33_200_00);

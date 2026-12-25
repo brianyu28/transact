@@ -1,9 +1,20 @@
 /**
- * The working copy: the open document, saved to IndexedDB on every change (debounced),
- * so nothing is lost if the tab closes before the user saves to their file. It stores
- * the same encoded bytes as the file, so an encrypted file stays encrypted at rest.
+ * Working copies: every open document is saved to IndexedDB on each change (debounced), so
+ * nothing is lost if the tab closes before the user saves to their file. There is one per
+ * file, so tabs with different files don't overwrite each other's. A copy holds the same
+ * encoded bytes as the file, so an encrypted file stays encrypted at rest.
  */
-import { clear, createStore, del, get, keys, set, type UseStore } from 'idb-keyval';
+import {
+  clear,
+  createStore,
+  del,
+  entries,
+  get,
+  keys,
+  set,
+  setMany,
+  type UseStore,
+} from 'idb-keyval';
 import type { SourceDescriptor, VersionToken } from './types';
 
 export interface WorkingCopy {
@@ -11,6 +22,8 @@ export interface WorkingCopy {
   fileId: string;
   /** Revision of the file this copy was loaded from / last saved to. */
   baseRevision: number;
+  /** `savedAt` of that version (absent in copies written by older builds). */
+  baseSavedAt?: string | null;
   baseVersion: VersionToken;
   /** null for a new file that has never been saved. */
   source: SourceDescriptor | null;
@@ -22,7 +35,14 @@ export interface WorkingCopy {
 let store: UseStore | undefined;
 const db = () => (store ??= createStore('transact', 'kv'));
 
-const WORKING_COPY = 'working-copy';
+/** Before copies were kept per file there was a single one, under this key. */
+const SINGLE_COPY = 'working-copy';
+const COPY_PREFIX = 'working-copy:';
+const copyKey = (fileId: string) => `${COPY_PREFIX}${fileId}`;
+/** Id of the file most recently worked on, restored when the app starts. */
+const LAST_OPEN = 'last-open';
+/** Copies with unsaved edits that couldn't be read, kept so the user can download them. */
+const UNREADABLE_PREFIX = 'unreadable-copy:';
 const handleKey = (fileId: string) => `handle:${fileId}`;
 const RECENT = 'recent';
 
@@ -42,9 +62,47 @@ const keyKey = (fileId: string) => `key:${fileId}`;
 const baseKey = (fileId: string) => `base:${fileId}`;
 
 export const workingCopyStore = {
-  load: () => get<WorkingCopy>(WORKING_COPY, db()),
-  save: (copy: WorkingCopy) => set(WORKING_COPY, copy, db()),
-  remove: () => del(WORKING_COPY, db()),
+  load: (fileId: string) => get<WorkingCopy>(copyKey(fileId), db()),
+  save: (copy: WorkingCopy) =>
+    setMany(
+      [
+        [copyKey(copy.fileId), copy],
+        [LAST_OPEN, copy.fileId],
+      ],
+      db(),
+    ),
+  remove: (fileId: string) => del(copyKey(fileId), db()),
+
+  loadLastOpen: () => get<string>(LAST_OPEN, db()),
+  clearLastOpen: () => del(LAST_OPEN, db()),
+
+  /** Every working copy, and the unreadable ones set aside. */
+  async list(): Promise<{ copy: WorkingCopy; unreadable: boolean }[]> {
+    const all = await entries<IDBValidKey, unknown>(db());
+    return all.flatMap(([key, value]) => {
+      if (typeof key !== 'string') return [];
+      const unreadable = key.startsWith(UNREADABLE_PREFIX);
+      return unreadable || key.startsWith(COPY_PREFIX)
+        ? [{ copy: value as WorkingCopy, unreadable }]
+        : [];
+    });
+  },
+
+  /** Moves a copy that can't be read out of the way, so opening its file doesn't replace it. */
+  async setAside(copy: WorkingCopy): Promise<void> {
+    await set(`${UNREADABLE_PREFIX}${copy.fileId}`, copy, db());
+    await del(copyKey(copy.fileId), db());
+  },
+  removeUnreadable: (fileId: string) => del(`${UNREADABLE_PREFIX}${fileId}`, db()),
+
+  /** Moves the single copy kept by older versions of the app to its own key. */
+  async adoptSingleCopy(): Promise<void> {
+    const old = await get<WorkingCopy>(SINGLE_COPY, db());
+    if (!old) return;
+    const current = await get<WorkingCopy>(copyKey(old.fileId), db());
+    if (!current || current.updatedAt < old.updatedAt) await workingCopyStore.save(old);
+    await del(SINGLE_COPY, db());
+  },
 
   loadHandle: (fileId: string) => get<unknown>(handleKey(fileId), db()),
   saveHandle: (fileId: string, handle: unknown) => set(handleKey(fileId), handle, db()),
@@ -64,14 +122,16 @@ export const workingCopyStore = {
   saveBase: (fileId: string, bytes: Uint8Array) => set(baseKey(fileId), bytes, db()),
   deleteBase: (fileId: string) => del(baseKey(fileId), db()),
   /**
-   * Removes the merge bases of every file except `keepFileId`. A base is a full copy of a
-   * file, so it shouldn't outlive the file being open here.
+   * Removes the merge base of every file that has no working copy, except `keepFileId`. A base
+   * is a full copy of a file, so it shouldn't outlive its use here.
    */
   async pruneBases(keepFileId?: string): Promise<void> {
-    const keep = keepFileId === undefined ? undefined : baseKey(keepFileId);
-    const stale = (await keys(db())).filter(
-      (k) => typeof k === 'string' && k.startsWith('base:') && k !== keep,
-    );
+    const all = (await keys(db())).filter((k) => typeof k === 'string');
+    const stale = all.filter((k) => {
+      if (!k.startsWith('base:')) return false;
+      const fileId = k.slice('base:'.length);
+      return fileId !== keepFileId && !all.includes(copyKey(fileId));
+    });
     await Promise.all(stale.map((k) => del(k, db())));
   },
   saveRecent: (recent: RecentFile) => set(RECENT, recent, db()),

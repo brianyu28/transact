@@ -25,8 +25,8 @@ export function ConflictDialog() {
           {conflict?.remoteRevision ?? '?'}), but you also have changes here.
         </Text>
         <Text size="sm" c="dimmed">
-          Merging keeps both sets of changes. Where the same item was edited on both sides, your
-          edit wins and the merge lists it.
+          Merging keeps both sets of changes. Where both changed the same thing, the newer edit is
+          kept and the merge lists it.
         </Text>
         <Button fullWidth onClick={() => void session.resolveConflict('merge')} data-autofocus>
           Merge both (recommended)

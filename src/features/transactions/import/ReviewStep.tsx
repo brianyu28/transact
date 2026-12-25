@@ -2,6 +2,7 @@ import { Button, Checkbox, Group } from '@mantine/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
 import { useMemo, useRef } from 'react';
+import { VirtualList } from '@/components/VirtualList/VirtualList';
 import { categoryTree } from '@/domain/aggregates/lookups';
 import { unmatchedCategory, type ImportRow } from '@/domain/import/mapping';
 import type { TransferPair } from '@/domain/import/transfers';
@@ -14,12 +15,14 @@ import styles from './ReviewStep.module.scss';
 
 interface ReviewStepProps {
   rows: readonly ImportRow[];
-  /** Row position → existing transactions it may duplicate. */
-  duplicates: ReadonlyMap<number, readonly Id[]>;
+  /** Row position → the existing transaction it may duplicate. */
+  duplicates: ReadonlyMap<number, Id>;
   /** Both sides of a transfer found in the file. */
   pairs: readonly TransferPair[];
   /** The pairs that will import as one linked transfer. */
   linked: readonly TransferPair[];
+  /** Transfer rows → the existing transaction that becomes the other side. */
+  counterparts: ReadonlyMap<number, Id>;
   /** Pairs (by first row) the person chose to keep separate. */
   unpaired: ReadonlySet<number>;
   onUnpairedChange: (unpaired: ReadonlySet<number>) => void;
@@ -30,6 +33,8 @@ interface ReviewStepProps {
 }
 
 const ROW_HEIGHT = 26;
+/** Of a duplicate or transfer card, before it's measured. */
+const CARD_HEIGHT = 48;
 
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
@@ -39,6 +44,7 @@ export function ReviewStep({
   duplicates,
   pairs,
   linked,
+  counterparts,
   unpaired,
   onUnpairedChange,
   skipped,
@@ -60,6 +66,10 @@ export function ReviewStep({
     }
     return out;
   }, [linked]);
+
+  const separate = new Set(pairs.filter(([a]) => unpaired.has(a)).flat());
+  const inPair = new Set(pairs.flat());
+  const linkedToExisting = (i: number) => counterparts.has(i) && !separate.has(i);
 
   const { importable, problems, unmatched, multiAccount } = useMemo(() => {
     const importable: number[] = [];
@@ -94,6 +104,8 @@ export function ReviewStep({
       const id = rows[other]?.accountId;
       return `Transfer ↔ ${id ? (accounts?.[id]?.name ?? '') : ''}`;
     }
+    // The other side is a row of its own, so this one isn't a transfer.
+    if (inPair.has(i) && !linkedToExisting(i)) return '';
     if (r.transferAccountId) return `Transfer ↔ ${accounts?.[r.transferAccountId]?.name ?? ''}`;
     if (r.categoryId) return tree?.byId.get(r.categoryId)?.path ?? '';
     return '';
@@ -145,22 +157,26 @@ export function ReviewStep({
               </Button>
             </Group>
           </div>
-          <div className={styles.duplicates}>
-            {duplicateRows.map((i) => {
+          <VirtualList
+            className={styles.duplicates}
+            count={duplicateRows.length}
+            estimatedHeight={CARD_HEIGHT}
+            renderItem={(n) => {
+              const i = duplicateRows[n] as number;
+              const match = duplicates.get(i);
               const row = rows[i];
-              return row ? (
+              return row && match ? (
                 <DuplicateCard
-                  key={i}
                   row={row}
-                  matches={duplicates.get(i) ?? []}
+                  match={match}
                   skip={skipped.has(i)}
                   onSkipChange={(skip) => {
                     setSkip([i], skip);
                   }}
                 />
               ) : null;
-            })}
-          </div>
+            }}
+          />
         </section>
       )}
 
@@ -170,13 +186,16 @@ export function ReviewStep({
             Matched transfers ({pairs.length}): both sides are in this file, so they import as one
             transfer
           </h3>
-          <div className={styles.duplicates}>
-            {pairs.map(([a, b]) => {
+          <VirtualList
+            className={styles.duplicates}
+            count={pairs.length}
+            estimatedHeight={CARD_HEIGHT}
+            renderItem={(n) => {
+              const [a, b] = pairs[n] as TransferPair;
               const from = rows[a];
               const to = rows[b];
               return from && to ? (
                 <TransferPairCard
-                  key={a}
                   from={from}
                   to={to}
                   linked={!unpaired.has(a)}
@@ -189,8 +208,8 @@ export function ReviewStep({
                   }}
                 />
               ) : null;
-            })}
-          </div>
+            }}
+          />
         </section>
       )}
 
@@ -256,7 +275,11 @@ export function ReviewStep({
                 <span className={styles.payee}>
                   {r.payee || '—'}
                   {duplicates.has(i) && <span className={styles.tag}>Possible duplicate</span>}
-                  {partner.has(i) && <span className={styles.pairTag}>Matched transfer</span>}
+                  {(partner.has(i) || linkedToExisting(i)) && (
+                    <span className={styles.pairTag}>
+                      {partner.has(i) ? 'Matched transfer' : 'Links to existing transaction'}
+                    </span>
+                  )}
                 </span>
                 <span
                   className={clsx(

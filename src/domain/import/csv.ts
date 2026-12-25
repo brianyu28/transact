@@ -37,10 +37,35 @@ function countOutsideQuotes(line: string, d: string): number {
   return n;
 }
 
-/** Parses CSV text into rows of fields. Blank lines are dropped; fields are not trimmed. */
-export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(input)): string[][] {
+export interface CsvFile {
+  /** The fields of each row. Blank lines are dropped; fields are not trimmed. */
+  rows: string[][];
+  /** The line of the file (from 1) each row starts on. */
+  lines: number[];
+}
+
+/**
+ * Text of a CSV file: UTF-8, UTF-16 with a byte-order mark, or else Windows-1252, which
+ * older bank and spreadsheet exports use.
+ */
+export function decodeCsv(bytes: ArrayBuffer): string {
+  const [a, b] = new Uint8Array(bytes);
+  if (a === 0xff && b === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (a === 0xfe && b === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+/** Parses CSV text. */
+export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(input)): CsvFile {
   const text = input.startsWith('﻿') ? input.slice(1) : input;
   const rows: string[][] = [];
+  const lines: number[] = [];
+  let line = 1;
+  let rowLine = 1;
   let row: string[] = [];
   let field = '';
   let quoted = false;
@@ -48,7 +73,10 @@ export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(i
   const endRow = () => {
     row.push(field);
     field = '';
-    if (row.length > 1 || row[0] !== '') rows.push(row);
+    if (row.length > 1 || row[0] !== '') {
+      rows.push(row);
+      lines.push(rowLine);
+    }
     row = [];
   };
   while (i < text.length) {
@@ -63,6 +91,7 @@ export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(i
         }
       } else {
         field += ch;
+        if (ch === '\n' || (ch === '\r' && text[i + 1] !== '\n')) line++;
       }
     } else if (ch === '"' && field === '') {
       quoted = true;
@@ -72,11 +101,12 @@ export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(i
     } else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       endRow();
+      rowLine = ++line;
     } else {
       field += ch;
     }
     i++;
   }
   if (field !== '' || row.length > 0) endRow();
-  return rows;
+  return { rows, lines };
 }

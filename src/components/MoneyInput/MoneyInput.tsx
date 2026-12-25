@@ -14,17 +14,30 @@ interface MoneyInputProps extends Omit<TextInputProps, 'value' | 'onChange' | 'd
   signToggle?: boolean;
 }
 
-/** Money field that edits as text and commits integer cents on blur/Enter (invalid input reverts). */
+/**
+ * Money field that edits as text and commits integer cents on blur/Enter. Text that isn't an
+ * amount stays, with an error, until it's corrected (or Escape restores the amount).
+ */
 export function MoneyInput({ value, onCommit, signToggle, className, ...props }: MoneyInputProps) {
   const format = useFormat();
-  const [text, setText] = useState<string | null>(null);
+  // Dropped when the amount changes elsewhere (e.g. undo).
+  const [draft, setDraft] = useState<{ of: Cents; text: string; invalid?: boolean } | null>(null);
   const [focused, setFocused] = useState(false);
+  const current = draft?.of === value ? draft : null;
   // Formatted ("$3,200.00") until focused; plain ("3200.00") while editing.
-  const shown = text ?? (focused ? centsToInput(value) : format.money(value));
+  const shown =
+    current?.text ?? (focused ? centsToInput(value, format.locale) : format.money(value));
+  const setText = (text: string) => {
+    setDraft({ of: value, text });
+  };
   const commit = () => {
-    if (text === null) return;
-    const cents = parseMoney(text);
-    setText(null);
+    if (!current) return;
+    const cents = parseMoney(current.text, format.locale);
+    if (cents === null && current.text.trim()) {
+      setDraft({ ...current, invalid: true });
+      return;
+    }
+    setDraft(null);
     if (cents !== null && cents !== value) onCommit(cents);
   };
   return (
@@ -46,6 +59,7 @@ export function MoneyInput({ value, onCommit, signToggle, className, ...props }:
         )
       }
       value={shown}
+      error={current?.invalid ? 'Not an amount' : props.error}
       onChange={(e) => {
         setText(e.currentTarget.value);
       }}
@@ -62,7 +76,7 @@ export function MoneyInput({ value, onCommit, signToggle, className, ...props }:
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') commit();
-        if (e.key === 'Escape') setText(null);
+        if (e.key === 'Escape') setDraft(null);
       }}
     />
   );

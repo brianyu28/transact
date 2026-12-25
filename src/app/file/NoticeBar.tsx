@@ -11,8 +11,8 @@ import {
 import type { ReactNode } from 'react';
 import { formatRelativeTime, pluralize } from '@/lib/format';
 import { downloadAdapter } from '@/persistence/adapters/download';
-import type { MergeConflict } from '@/domain/sync/merge';
 import { session, useSession, type Notice } from '@/store/sessionStore';
+import { ConflictList } from './ConflictList';
 import styles from './NoticeBar.module.scss';
 
 function render(notice: Notice): {
@@ -51,6 +51,32 @@ function render(notice: Notice): {
         ),
       };
     }
+    case 'repaired': {
+      const originalName = notice.fileName.replace(/\.json$/i, '') + '.original.json';
+      return {
+        color: 'yellow',
+        icon: <IconAlertTriangle size={16} />,
+        title: `Repaired ${pluralize(notice.repairs.length, 'value')} to open this file`,
+        body: (
+          <>
+            <ul className={styles.list}>
+              {notice.repairs.slice(0, 5).map((repair, i) => (
+                <li key={i}>{repair.message}</li>
+              ))}
+              {notice.repairs.length > 5 && <li>…and {notice.repairs.length - 5} more</li>}
+            </ul>
+            Saving will write the repaired version.{' '}
+            <Anchor
+              component="button"
+              size="sm"
+              onClick={() => void downloadAdapter.saveAs(notice.originalBytes, originalName)}
+            >
+              Download the original
+            </Anchor>
+          </>
+        ),
+      };
+    }
     case 'integrity':
       return {
         color: 'yellow',
@@ -68,12 +94,6 @@ function render(notice: Notice): {
         ),
       };
     case 'merged': {
-      const label = (r: MergeConflict['resolution']) =>
-        r === 'kept-local'
-          ? 'kept your edit'
-          : r === 'kept-remote'
-            ? 'kept the other edit'
-            : 'kept the edit over a deletion';
       return {
         color: notice.conflicts.length > 0 ? 'yellow' : 'accent',
         icon: <IconGitMerge size={16} />,
@@ -83,15 +103,8 @@ function render(notice: Notice): {
             'Both sets of edits were combined and saved.'
           ) : (
             <>
-              {pluralize(notice.conflicts.length, 'item')} changed on both sides:
-              <ul className={styles.list}>
-                {notice.conflicts.slice(0, 5).map((c) => (
-                  <li key={`${c.collection}:${c.id}`}>
-                    {c.label}: {label(c.resolution)}
-                  </li>
-                ))}
-                {notice.conflicts.length > 5 && <li>…and {notice.conflicts.length - 5} more</li>}
-              </ul>
+              {pluralize(notice.conflicts.length, 'item')} changed on both copies:
+              <ConflictList conflicts={notice.conflicts} />
             </>
           ),
       };
@@ -116,6 +129,13 @@ function render(notice: Notice): {
         icon: <IconCloud size={16} />,
         title: 'Connected to Dropbox',
         body: 'Open a file from Dropbox or save this one there from the file menu.',
+      };
+    case 'backup-failed':
+      return {
+        color: 'red',
+        icon: <IconAlertTriangle size={16} />,
+        title: 'Changes aren’t being kept in this browser',
+        body: `Save the file before closing this tab, or recent edits will be lost. (${notice.message})`,
       };
     case 'error':
       return {

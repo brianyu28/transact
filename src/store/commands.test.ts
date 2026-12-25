@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CommandError } from '@/domain/commands';
 import { getTransaction, iterateTransactions } from '@/domain/model';
+import { parseDocument } from '@/domain/schema/document';
+import { serializeModel } from '@/persistence/codec/serialize';
 import { testDocument } from '@/test/documents';
 import { createDocStore } from './docStore';
 
@@ -163,6 +165,20 @@ describe('splits', () => {
     expect(unsplit.categoryId).toBe(cat('Household'));
   });
 
+  it('keeps a split’s details when it becomes the whole transaction', () => {
+    const [a, b] = ['a', 'b'].map((name) => d()('createTag', { name }));
+    const t = { accountId: card, date: '2026-11-02', payee: 'M', amount: -100 };
+    const id = d()('createTransaction', { ...t, tags: [a!], note: 'Whole' });
+    const details = { tags: [b!], note: 'Part', excluded: true };
+    d()('setSplits', { id, splits: [{ amount: -60, ...details }, { amount: -40 }] });
+    d()('setSplits', { id, splits: [{ amount: -100, ...details }] });
+    expect(getTransaction(doc(), id)).toMatchObject({
+      tags: [a, b],
+      note: 'Whole; Part',
+      excluded: true,
+    });
+  });
+
   it('requires splits to add up', () => {
     const id = d()('createTransaction', {
       accountId: card,
@@ -214,6 +230,31 @@ describe('categories', () => {
     expect(getTransaction(doc(), id)!.categoryId).toBe(cat('Shopping'));
     expect(doc().categories[groceries]!.parentId).toBeNull();
     expect(doc().categories[food]).toBeUndefined();
+  });
+
+  it('keeps income categories income when they reach the top level', () => {
+    d()('setCategoryParent', { id: cat('Salary'), parentId: null });
+    expect(doc().categories[cat('Salary')]!.kind).toBe('income');
+    d()('setCategoryParent', { id: cat('Salary'), parentId: cat('Income') });
+    const salary = cat('Salary');
+    d()('deleteCategory', { id: cat('Income'), reassignTo: null });
+    expect(doc().categories[salary]!.kind).toBe('income');
+  });
+
+  it('keeps budget lines on what replaces a deleted category', () => {
+    const line = (name: string, defaultAmount: number) => {
+      const target = { kind: 'categories' as const, categoryIds: [cat(name)] };
+      return d()('createTemplateLine', { cadence: 'monthly', target, defaultAmount });
+    };
+    const lines = () => Object.values(doc().budgets.template.lines).map((l) => l.target);
+    line('Coffee', 3000);
+    line('Food', 60000);
+    // Food has its own line, so the coffee line doesn't take it over.
+    d()('deleteCategory', { id: cat('Coffee'), reassignTo: cat('Food') });
+    expect(lines()).toEqual([{ kind: 'categories', categoryIds: [cat('Food')] }]);
+    const children = [cat('Groceries'), cat('Restaurants')];
+    d()('deleteCategory', { id: cat('Food'), reassignTo: null });
+    expect(lines()).toEqual([{ kind: 'categories', categoryIds: children }]);
   });
 
   it('prevents moving a category inside its own subtree', () => {
@@ -315,6 +356,28 @@ describe('saveTransaction', () => {
     expect([...iterateTransactions(doc())]).toHaveLength(1);
   });
 
+  it('swaps the accounts of a transfer', () => {
+    const [from, to] = ['From', 'To'].map((name) => d()('createAccount', { name, type: 'cash' }));
+    const save = (accountId: string, transferAccountId: string, id?: string) =>
+      d()('saveTransaction', {
+        ...(id ? { id } : {}),
+        accountId,
+        transferAccountId,
+        date: '2026-11-02',
+        payee: 'Move',
+        amount: -500,
+        categoryId: null,
+        tagNames: [],
+        note: '',
+      });
+    const id = save(from!, to!);
+    save(to!, from!, id);
+    const t = getTransaction(doc(), id)!;
+    expect(t.accountId).toBe(to);
+    const peer = getTransaction(doc(), t.transfer!.peerId);
+    expect(peer).toMatchObject({ accountId: from, amount: 500 });
+  });
+
   it('reuses existing tags case-insensitively', () => {
     const tag = d()('createTag', { name: 'Trip' });
     const id = d()('saveTransaction', form({ tagNames: ['trip'] }));
@@ -413,5 +476,63 @@ describe('planner scenarios', () => {
     d()('updateScenario', { id, changes: { people: [original.people![0]!] } });
     const after = doc().planner.scenarios[id]!;
     expect(after.incomes.filter((i) => i.person === undefined)).toHaveLength(1);
+  });
+});
+
+describe('file format limits', () => {
+  it('stores the longest allowed text and rejects values the file could not hold', () => {
+    const name = 'n'.repeat(200);
+    const note = 'x'.repeat(10_000);
+    const txn = { accountId: checking, date: '2026-11-01', amount: -1 };
+    d()('updateAccount', { id: checking, changes: { name, institution: name, note } });
+    d()('updateCategory', { id: cat('Food'), changes: { name } });
+    d()('createTransaction', { ...txn, payee: 'p'.repeat(500), note });
+    const target = { kind: 'everythingElse' } as const;
+    const plan = [{ label: name, amount: 1 }];
+    const custom = (n: string) =>
+      ({ name: n, tagNames: [n], mode: 'any', dateRange: null, lines: [] }) as const;
+    const line = d()('createTemplateLine', { cadence: 'monthly', target, defaultAmount: 1, name });
+    d()('updateTemplateLine', { id: line, changes: { note, plan } });
+    d()('createCustomBudget', custom(name));
+    const id = d()('createScenario', {
+      name,
+      year: 2026,
+      template: { filing: 'single', selfEmployment: false, stateRate: 1 },
+    });
+    d()('duplicateScenario', { id });
+    const { taxes } = doc().planner.scenarios[id]!;
+    expect(parseDocument(serializeModel(doc()))).toMatchObject({ ok: true, repairs: [] });
+
+    const before = doc();
+    const flat = (rate: number) => ({ kind: 'flat', rate }) as const;
+    const withTax = (patch: Partial<(typeof taxes)[number]>) => () => {
+      d()('updateScenario', { id, changes: { taxes: [{ ...taxes[0]!, ...patch }] } });
+    };
+    const rejected: (() => unknown)[] = [
+      () => d()('createAccount', { name: ' ', type: 'cash' }),
+      () => d()('createCategory', { name: `${name}n`, parentId: null }),
+      () => d()('createTransaction', { ...txn, payee: 'p'.repeat(501) }),
+      () => d()('createTransaction', { ...txn, payee: '', note: `${note}x` }),
+      () => d()('createTransaction', { ...txn, payee: '', date: '2026-03-NaN' }),
+      () => d()('createTransaction', { ...txn, payee: '', date: '0026-03-05' }),
+      () => d()('createCustomBudget', custom(`${name}n`)),
+      () => {
+        d()('updateTemplateLine', { id: line, changes: { name: `${name}n` } });
+      },
+      () => {
+        d()('updateSettings', { reconcileGraceDays: 61 });
+      },
+      () =>
+        d()('createScenario', {
+          name: '',
+          year: 2026,
+          template: { filing: 'single', selfEmployment: false, stateRate: 6.25 },
+        }),
+      withTax({ name: ' ' }),
+      withTax({ baseFactor: 0 }),
+      withTax({ schedule: flat(1.5) }),
+    ];
+    for (const run of rejected) expect(run).toThrow(CommandError);
+    expect(doc()).toBe(before);
   });
 });

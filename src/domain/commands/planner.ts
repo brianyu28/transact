@@ -2,8 +2,45 @@
 import type { PlannerScenario, TaxRule } from '../schema/types';
 import { scenarioTemplate, usTaxRules, type TemplateOptions } from '../planner/templates';
 import { applyTaxYearUpdate, planTaxYearUpdate } from '../planner/taxYearUpdate';
-import { CommandError, defineCommand, required, tombstone } from './define';
+import { LIMITS } from '../schema/limits';
 import type { Id } from '../schema/types';
+import {
+  checkName,
+  checkNote,
+  checkText,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+} from './define';
+
+const isRate = (rate: number) => rate >= 0 && rate <= 1;
+
+function checkYear(year: number): number {
+  if (!Number.isInteger(year)) throw new CommandError('Enter a whole year, such as 2026.');
+  return year;
+}
+
+/** Rejects tax rules the file format can't store. */
+function checkTaxes(taxes: readonly TaxRule[]): void {
+  for (const t of taxes) {
+    checkName(t.name, 'The tax’s name');
+    if (t.baseFactor !== undefined && !(t.baseFactor > 0))
+      throw new CommandError(`${t.name}: the percent of earnings taxed must be more than 0%.`);
+    const { schedule } = t;
+    const rates = schedule.kind === 'flat' ? [schedule.rate] : schedule.brackets.map((b) => b.rate);
+    if (rates.length === 0) throw new CommandError(`${t.name}: add at least one bracket.`);
+    if (!rates.every(isRate))
+      throw new CommandError(`${t.name}: rates must be between 0% and 100%.`);
+    if (t.lessTaxes && !t.lessTaxes.every((l) => isRate(l.fraction)))
+      throw new CommandError(`${t.name}: the share of another tax must be between 0% and 100%.`);
+  }
+}
+
+function checkTemplate({ stateRate }: TemplateOptions): void {
+  if (!isRate(stateRate))
+    throw new CommandError('The state income tax rate must be between 0% and 100%.');
+}
 
 /** Drops references to taxes that no longer exist (e.g. after deleting a rule). */
 function cleanTaxes(taxes: readonly TaxRule[]): TaxRule[] {
@@ -23,11 +60,14 @@ export const createScenario = defineCommand<
 >({
   label: 'Add scenario',
   run(draft, { name, year, template }, { now, newId }) {
+    const scenarioName = checkText(name, 'The scenario’s name', LIMITS.name) || 'Scenario';
+    checkYear(year);
+    if (template) checkTemplate(template);
     const scenario: PlannerScenario = template
-      ? scenarioTemplate({ ...template, name: name.trim() || 'Scenario', year, now }, newId)
+      ? scenarioTemplate({ ...template, name: scenarioName, year, now }, newId)
       : {
           id: newId('plannerScenario'),
-          name: name.trim() || 'Scenario',
+          name: scenarioName,
           year,
           incomes: [],
           deductions: [],
@@ -52,11 +92,11 @@ export const updateScenario = defineCommand<{ id: Id; changes: ScenarioChanges }
     const s = required(draft.planner.scenarios[id], 'Scenario');
     if (changes.name !== undefined) {
       if (!changes.name.trim()) throw new CommandError('Give the scenario a name.');
-      s.name = changes.name.trim();
+      s.name = checkText(changes.name, 'The scenario’s name', LIMITS.name);
     }
-    if (changes.year !== undefined) s.year = changes.year;
+    if (changes.year !== undefined) s.year = checkYear(changes.year);
     if (changes.description !== undefined) {
-      const description = changes.description.trim();
+      const description = checkNote(changes.description);
       if (description) s.description = description;
       else Reflect.deleteProperty(s, 'description');
     }
@@ -64,6 +104,9 @@ export const updateScenario = defineCommand<{ id: Id; changes: ScenarioChanges }
       if (changes.savingsDisabled) s.savingsDisabled = true;
       else Reflect.deleteProperty(s, 'savingsDisabled');
     }
+    for (const i of changes.incomes ?? []) checkName(i.name, 'The income’s name');
+    for (const d of changes.deductions ?? []) checkName(d.name, 'The deduction’s name');
+    if (changes.taxes) checkTaxes(changes.taxes);
     if (changes.incomes) s.incomes = structuredClone(changes.incomes);
     if (changes.deductions) s.deductions = structuredClone(changes.deductions);
     if (changes.taxes) s.taxes = cleanTaxes(structuredClone(changes.taxes));
@@ -74,6 +117,7 @@ export const updateScenario = defineCommand<{ id: Id; changes: ScenarioChanges }
     if (changes.people) {
       if (changes.people.some((p) => !p.name.trim()))
         throw new CommandError('Every person needs a name.');
+      for (const p of changes.people) checkName(p.name, 'The person’s name');
       if (changes.people.length) s.people = structuredClone(changes.people);
       else Reflect.deleteProperty(s, 'people');
     }
@@ -92,6 +136,7 @@ export const addTemplateRules = defineCommand<{ id: Id; template: TemplateOption
   label: 'Add tax rules',
   run(draft, { id, template }, { now, newId }) {
     const s = required(draft.planner.scenarios[id], 'Scenario');
+    checkTemplate(template);
     s.taxes.push(...usTaxRules(template, s.year, newId));
     s.updatedAt = now;
   },
@@ -140,7 +185,7 @@ export const duplicateScenario = defineCommand<{ id: Id }, Id>({
     };
     const scenario: PlannerScenario = {
       id: newId('plannerScenario'),
-      name: `${copy.name} (copy)`,
+      name: `${copy.name.slice(0, LIMITS.name - ' (copy)'.length)} (copy)`,
       ...(copy.description ? { description: copy.description } : {}),
       year: copy.year,
       ...(copy.people?.length

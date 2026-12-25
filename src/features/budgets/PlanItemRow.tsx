@@ -3,6 +3,7 @@ import { IconX } from '@tabler/icons-react';
 import { clsx } from 'clsx';
 import { DragHandle } from '@/components/Sortable/Sortable';
 import { useSortableItem } from '@/components/Sortable/useSortableItem';
+import { useFormat } from '@/hooks/useFormat';
 import { parseMoney } from '@/lib/money';
 import styles from './PlanItemRow.module.scss';
 
@@ -36,6 +37,7 @@ export function PlanItemRow({
   onRemove,
   onEnter,
 }: PlanItemRowProps) {
+  const format = useFormat();
   const { setNodeRef, style, isDragging, handle } = useSortableItem(
     String(item.key),
     PLAN_ITEMS_GROUP,
@@ -66,7 +68,7 @@ export function PlanItemRow({
         aria-label={`Plan item ${index + 1} amount`}
         inputMode="decimal"
         value={item.amount}
-        error={item.amount.trim() !== '' && parseMoney(item.amount) === null}
+        error={item.amount.trim() !== '' && parseMoney(item.amount, format.locale) === null}
         onChange={(e) => {
           onChange({ amount: e.currentTarget.value });
         }}

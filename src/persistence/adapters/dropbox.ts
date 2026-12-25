@@ -265,14 +265,25 @@ async function call(url: string, init: RequestInit): Promise<Response> {
   return response;
 }
 
-async function failure(response: Response): Promise<Error> {
-  const text = await response.text().catch(() => '');
-  let summary = text;
-  try {
-    summary = (JSON.parse(text) as { error_summary?: string }).error_summary ?? text;
-  } catch {
-    // plain-text error
+class NotInDropboxError extends Error {
+  constructor() {
+    super('The file isn’t in Dropbox any more. It may have been moved or deleted.');
   }
+}
+
+async function errorSummary(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '');
+  try {
+    return (JSON.parse(text) as { error_summary?: string }).error_summary ?? text;
+  } catch {
+    return text; // plain-text error
+  }
+}
+
+async function failure(response: Response): Promise<Error> {
+  const summary = await errorSummary(response);
+  if (summary.startsWith('path/insufficient_space')) return new Error('Your Dropbox is full.');
+  if (summary.startsWith('path/not_found')) return new NotInDropboxError();
   return new Error(`Dropbox error (${String(response.status)}): ${summary || 'unknown'}`);
 }
 
@@ -405,9 +416,22 @@ export const dropboxAdapter: StorageAdapter = {
         force || !base.rev ? 'overwrite' : { '.tag': 'update', update: base.rev };
       const response = await upload(bytes, path, mode);
       if (response.ok) return await saved(response);
-      if (response.status === 409) {
+      // Dropbox answers 409 for every write error (full account, bad name…), not only conflicts.
+      if (
+        response.status === 409 &&
+        (await errorSummary(response.clone())).startsWith('path/conflict')
+      ) {
+        const current = await downloadDropboxFile(path).catch((err: unknown) => {
+          if (err instanceof NotInDropboxError) return null;
+          throw err;
+        });
+        if (!current) {
+          // Deleted or moved in Dropbox: there is nothing to overwrite, so write it again.
+          const again = await upload(bytes, path, 'add');
+          if (again.ok) return await saved(again);
+          throw await failure(again);
+        }
         // Someone else saved a newer revision: hand back theirs to resolve.
-        const current = await downloadDropboxFile(path);
         return {
           ok: false,
           reason: 'changed',

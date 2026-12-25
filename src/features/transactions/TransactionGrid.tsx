@@ -1,6 +1,6 @@
 import { useMediaQuery } from '@mantine/hooks';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { useCallback, useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from 'react';
 import { balanceAfterTransaction, getLedger } from '@/domain/aggregates/balances';
 import { getTransaction } from '@/domain/model';
 import type { Id, Transaction } from '@/domain/schema/types';
@@ -8,6 +8,7 @@ import { useFormat } from '@/hooks/useFormat';
 import { tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
 import { usePrefs } from '@/store/prefsStore';
+import { editorActions } from './editorActions';
 import { registerActions, registerStore, useRegister } from './registerStore';
 import { rowLabels } from './rowLabels';
 import { TransactionEditor } from './TransactionEditor';
@@ -24,7 +25,7 @@ interface TransactionGridProps {
   defaultAccountId: Id | null;
   /** Called with a function that scrolls a row into view (for keyboard navigation). */
   onScrollerReady: (scrollTo: (id: Id) => void) => void;
-  /** Rendered above the rows (e.g. the new-transaction entry row). */
+  /** Rendered above the rows: an editor for a new transaction, or one the filter hides. */
   before?: ReactNode;
   empty: ReactNode;
 }
@@ -47,13 +48,23 @@ export function TransactionGrid({
   const sheet = useMediaQuery(EDITOR_SHEET_QUERY);
   const format = useFormat();
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const editingIndex = useMemo(
+    () => (editing && !sheet ? ids.indexOf(editing) : -1),
+    [ids, editing, sheet],
+  );
   const rowHeight = phone ? 52 : density === 'comfortable' ? 34 : 26;
 
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design.
   const virtualizer = useVirtualizer({
     count: ids.length,
     getScrollElement: () => scrollerRef.current,
-    estimateSize: (i) => (ids[i] === editing && !sheet ? 72 : rowHeight),
+    estimateSize: (i) => (i === editingIndex ? 72 : rowHeight),
+    // The row being edited stays mounted, so scrolling away keeps its focus and open popovers.
+    rangeExtractor: (range) => {
+      const indexes = defaultRangeExtractor(range);
+      if (editingIndex < 0 || indexes.includes(editingIndex)) return indexes;
+      return [...indexes, editingIndex].sort((a, b) => a - b);
+    },
     getItemKey: (i) => ids[i] ?? i,
     overscan: 16,
   });
@@ -73,7 +84,7 @@ export function TransactionGrid({
     (t: Transaction, e: MouseEvent) => {
       const { activeId: current } = registerStore.getState();
       if (phone) {
-        registerStore.setState({ activeId: t.id, editing: t.id });
+        editorActions.open(t.id);
         return;
       }
       if (e.shiftKey && current) registerActions.selectRange(ids, current, t.id);
@@ -83,7 +94,7 @@ export function TransactionGrid({
     [ids, phone],
   );
   const onRowDoubleClick = useCallback((t: Transaction) => {
-    registerStore.setState({ activeId: t.id, editing: t.id });
+    editorActions.open(t.id);
   }, []);
   const onToggleSelect = useCallback((t: Transaction) => {
     registerActions.toggleSelected(t.id);
@@ -175,9 +186,6 @@ export function TransactionGrid({
                       transaction={t}
                       layout="row"
                       defaultAccountId={defaultAccountId}
-                      onDone={() => {
-                        registerStore.setState({ editing: null });
-                      }}
                     />
                   ) : (
                     <TransactionRow

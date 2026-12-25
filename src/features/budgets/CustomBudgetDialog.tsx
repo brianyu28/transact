@@ -14,7 +14,8 @@ import { CategoryMultiSelect } from '@/components/CategoryMultiSelect/CategoryMu
 import { sortedTags } from '@/domain/aggregates/lookups';
 import type { CustomBudgetInput } from '@/domain/commands';
 import type { CustomBudget, Id, PlanItem } from '@/domain/schema/types';
-import { isISODate } from '@/lib/date';
+import { useFormat } from '@/hooks/useFormat';
+import { parseTypedDate } from '@/lib/date';
 import { centsToInput, parseMoney } from '@/lib/money';
 import { tryDispatch, tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
@@ -30,6 +31,16 @@ interface LineDraft {
   amount: string;
   plan?: PlanItem[];
 }
+
+const DEFAULT_NAME = 'Total';
+
+/** Left out when saving: a line that was added but never filled in. */
+const isUnused = (l: LineDraft) =>
+  !l.id &&
+  !l.amount.trim() &&
+  !l.categoryIds.length &&
+  !l.plan?.length &&
+  ['', DEFAULT_NAME].includes(l.name.trim());
 
 let nextKey = 1;
 
@@ -65,6 +76,7 @@ function CustomBudgetForm({
   budget: CustomBudget | undefined;
   onClose: () => void;
 }) {
+  const format = useFormat();
   const tags = useDocStore((s) => s.doc?.tags);
   const [name, setName] = useState(budget?.name ?? '');
   const [tagNames, setTagNames] = useState<string[]>(
@@ -80,11 +92,34 @@ function CustomBudgetForm({
           id: l.id,
           name: l.name,
           categoryIds: l.target.kind === 'categories' ? l.target.categoryIds : [],
-          amount: centsToInput(l.amount),
+          amount: centsToInput(l.amount, format.locale),
           ...(l.plan ? { plan: l.plan.map((p) => ({ ...p })) } : {}),
         }))
-      : [{ key: nextKey++, name: 'Total', categoryIds: [], amount: '' }],
+      : [{ key: nextKey++, name: DEFAULT_NAME, categoryIds: [], amount: '' }],
   );
+
+  const [attempted, setAttempted] = useState(false);
+  const startDate = parseTypedDate(start);
+  const endDate = parseTypedDate(end);
+  const used = lines.filter((l) => !isUnused(l));
+  const everythingElse = used.find((l) => l.categoryIds.length === 0);
+  const amountError = (l: LineDraft) => {
+    if (l.amount.trim())
+      return parseMoney(l.amount, format.locale) === null ? 'Not an amount' : undefined;
+    return attempted && !isUnused(l) ? 'Enter an amount' : undefined;
+  };
+  const categoriesError = (l: LineDraft) =>
+    attempted && !isUnused(l) && l.categoryIds.length === 0 && l !== everythingElse
+      ? 'Another line already takes everything else'
+      : undefined;
+  const valid =
+    used.every(
+      (l) =>
+        parseMoney(l.amount, format.locale) !== null &&
+        (l.categoryIds.length > 0 || l === everythingElse),
+    ) &&
+    (!start || startDate !== null) &&
+    (!end || endDate !== null);
 
   const tagOptions = tags ? sortedTags({ tags }).map((t) => t.name) : [];
   const update = (key: number, patch: Partial<LineDraft>) => {
@@ -92,25 +127,25 @@ function CustomBudgetForm({
   };
 
   const save = () => {
+    setAttempted(true);
+    if (!valid) return;
     const input: CustomBudgetInput = {
       name,
       tagNames,
       mode,
       dateRange:
-        start || end
-          ? { ...(isISODate(start) ? { start } : {}), ...(isISODate(end) ? { end } : {}) }
+        startDate || endDate
+          ? { ...(startDate ? { start: startDate } : {}), ...(endDate ? { end: endDate } : {}) }
           : null,
-      lines: lines
-        .filter((l) => l.amount.trim() !== '')
-        .map((l) => ({
-          ...(l.id ? { id: l.id } : {}),
-          name: l.name || (l.categoryIds.length ? '' : 'Everything else'),
-          target: l.categoryIds.length
-            ? { kind: 'categories' as const, categoryIds: l.categoryIds }
-            : { kind: 'everythingElse' as const },
-          amount: parseMoney(l.amount) ?? 0,
-          ...(l.plan ? { plan: l.plan } : {}),
-        })),
+      lines: used.map((l) => ({
+        ...(l.id ? { id: l.id } : {}),
+        name: l.name || (l.categoryIds.length ? '' : 'Everything else'),
+        target: l.categoryIds.length
+          ? { kind: 'categories' as const, categoryIds: l.categoryIds }
+          : { kind: 'everythingElse' as const },
+        amount: parseMoney(l.amount, format.locale) ?? 0,
+        ...(l.plan ? { plan: l.plan } : {}),
+      })),
     };
     const ok = budget
       ? tryRun('updateCustomBudget', { id: budget.id, input })
@@ -158,6 +193,7 @@ function CustomBudgetForm({
           type="date"
           label="From (optional)"
           value={start}
+          error={start && !startDate ? 'Enter a valid date' : undefined}
           onChange={(e) => {
             setStart(e.currentTarget.value);
           }}
@@ -166,6 +202,7 @@ function CustomBudgetForm({
           type="date"
           label="To (optional)"
           value={end}
+          error={end && !endDate ? 'Enter a valid date' : undefined}
           onChange={(e) => {
             setEnd(e.currentTarget.value);
           }}
@@ -196,6 +233,7 @@ function CustomBudgetForm({
               placeholder="Everything else"
               aria-label="Line categories"
               value={l.categoryIds}
+              error={categoriesError(l)}
               onChange={(ids) => {
                 update(l.key, { categoryIds: ids });
               }}
@@ -206,20 +244,20 @@ function CustomBudgetForm({
               aria-label="Line amount"
               inputMode="decimal"
               value={l.amount}
-              error={l.amount !== '' && parseMoney(l.amount) === null}
+              error={amountError(l)}
               onChange={(e) => {
                 update(l.key, { amount: e.currentTarget.value });
               }}
             />
             <PlanButton
               plan={l.plan}
-              budgeted={parseMoney(l.amount) ?? 0}
+              budgeted={parseMoney(l.amount, format.locale) ?? 0}
               subject={l.name || 'Budget line'}
-              onSave={(plan) => {
-                update(l.key, { plan });
-              }}
-              onSetBudget={(cents) => {
-                update(l.key, { amount: centsToInput(cents) });
+              onSave={(plan, budget) => {
+                update(l.key, {
+                  plan,
+                  ...(budget === undefined ? {} : { amount: centsToInput(budget, format.locale) }),
+                });
               }}
               alwaysShow
             />

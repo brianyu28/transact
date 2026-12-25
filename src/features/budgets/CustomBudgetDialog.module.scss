@@ -20,9 +20,14 @@
 .line {
   display: grid;
   grid-template-columns: minmax(100px, 1fr) minmax(160px, 2fr) 100px 28px 28px;
-  align-items: center;
+  align-items: start;
   gap: $space-2;
   margin-bottom: $space-1;
+
+  // Centered on the fields, which grow when they show an error.
+  > button {
+    margin-top: 4px;
+  }
 
   // Phone: name, amount and actions on one row; categories underneath.
   @include phone {

@@ -122,7 +122,7 @@ describe('session', () => {
     await session.newDocument('empty');
     addAccount('Unsaved');
     await session.flush();
-    expect((await workingCopyStore.load())?.dirty).toBe(true);
+    expect((await workingCopyStore.load(docStore.getState().doc!.meta.fileId))?.dirty).toBe(true);
 
     docStore.getState().unload();
     sessionStore.setState({ status: 'booting', notices: [] });
@@ -274,7 +274,7 @@ describe('encryption', () => {
     await session.setPassphrase('correct horse', false);
     for (const bytes of [
       await workingCopyStore.loadBase(fileId),
-      (await workingCopyStore.load())?.bytes,
+      (await workingCopyStore.load(docStore.getState().doc!.meta.fileId))?.bytes,
     ]) {
       expect(text(bytes)).toContain('transact-encrypted');
       expect(text(bytes)).not.toContain('Secret');

@@ -143,7 +143,7 @@ export function PeriodBudget({ cadence }: { cadence: BudgetTier }) {
       </div>
 
       {period && editing ? (
-        <PeriodEditor period={period} label={view.label} />
+        <PeriodEditor key={period.id} period={period} label={view.label} />
       ) : (
         <BudgetTable view={view} editable />
       )}

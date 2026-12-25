@@ -1,5 +1,5 @@
 import type { BalanceSnapshot, Cents, ISODate, Id } from '../schema/types';
-import { applyChanges, defineCommand, required, tombstone } from './define';
+import { applyChanges, checkDate, checkNote, defineCommand, required, tombstone } from './define';
 
 /** Records "at the start of `date`, this account's balance is `balance`". */
 export const createSnapshot = defineCommand<
@@ -15,13 +15,14 @@ export const createSnapshot = defineCommand<
   label: 'Update balance',
   run(draft, { accountId, date, balance, note, source }, { now, newId }) {
     required(draft.accounts[accountId], 'Account');
+    checkDate(date);
     // One snapshot per account per date: replace an existing one.
     const existing = Object.values(draft.balanceSnapshots).find(
       (s) => s.accountId === accountId && s.date === date,
     );
     if (existing) {
       existing.balance = balance;
-      applyChanges(existing, { note: note?.trim() || undefined });
+      applyChanges(existing, { note: checkNote(note) });
       existing.updatedAt = now;
       return existing.id;
     }
@@ -33,7 +34,7 @@ export const createSnapshot = defineCommand<
       source: source ?? 'manual',
       updatedAt: now,
     };
-    applyChanges(snapshot, { note: note?.trim() || undefined });
+    applyChanges(snapshot, { note: checkNote(note) });
     draft.balanceSnapshots[snapshot.id] = snapshot;
     return snapshot.id;
   },
@@ -46,9 +47,9 @@ export const updateSnapshot = defineCommand<{
   label: 'Edit balance',
   run(draft, { id, changes }, { now }) {
     const s = required(draft.balanceSnapshots[id], 'Balance');
-    if (changes.date !== undefined) s.date = changes.date;
+    if (changes.date !== undefined) s.date = checkDate(changes.date);
     if (changes.balance !== undefined) s.balance = changes.balance;
-    if (changes.note !== undefined) applyChanges(s, { note: changes.note.trim() || undefined });
+    if (changes.note !== undefined) applyChanges(s, { note: checkNote(changes.note) });
     s.updatedAt = now;
   },
 });

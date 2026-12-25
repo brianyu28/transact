@@ -108,16 +108,96 @@ describe('reconciliation', () => {
     expect(candidates(next)).toEqual([]);
   });
 
+  it('records a balance that leaves the account’s balance alone', () => {
+    const balance = () => balanceAtEnd(getLedger(doc(), s().index!, card), '2026-12-31');
+    const finish = (id: string, ids: string[]) => {
+      d()('setStatementMembership', { statementId: id, ids, member: true });
+      d()('finishStatement', { id, recordBalance: true });
+    };
+    d()('createSnapshot', { accountId: card, date: '2026-10-01', balance: -10000 });
+    const uncashed = txn('2026-10-20', -30); // not cleared until December
+    const late = txn('2026-11-02', -50); // cleared in October
+    const id = statement();
+    finish(id, [txn('2026-10-03', -100), late]);
+    expect(balance()).toBe(-28000);
+
+    const next = (month: string, end: string, closingBalance: number) =>
+      d()('createStatement', {
+        accountId: card,
+        startDate: `${month}-01`,
+        endDate: end,
+        openingBalance: -25000,
+        closingBalance,
+      });
+    finish(next('2026-11', '2026-11-30', -25000), []);
+    expect(balance()).toBe(-28000);
+    finish(next('2026-12', '2026-12-31', -28000), [uncashed]);
+    expect(balance()).toBe(-28000);
+  });
+
+  it('reopens a finished statement when a change breaks its balance', () => {
+    const cash = d()('createAccount', { name: 'Cash', type: 'cash' });
+    const finished = () => {
+      const [a, b] = [txn('2026-10-03', -100), txn('2026-10-04', -50)];
+      const id = statement();
+      d()('setStatementMembership', { statementId: id, ids: [a, b], member: true });
+      d()('finishStatement', { id, recordBalance: true });
+      return { a, b, id };
+    };
+    const breaks: ((x: ReturnType<typeof finished>) => void)[] = [
+      ({ a }) => {
+        d()('updateTransaction', { id: a, changes: { amount: -1 } });
+      },
+      ({ a }) => {
+        d()('updateTransaction', { id: a, changes: { accountId: cash } });
+      },
+      ({ a }) => d()('updateTransactions', { ids: [a], changes: { reconciled: false } }),
+      ({ a }) => {
+        d()('deleteTransactions', { ids: [a] });
+      },
+      ({ a, id }) => {
+        d()('setStatementMembership', { statementId: id, ids: [a], member: false });
+      },
+    ];
+    for (const change of breaks) {
+      const x = finished();
+      d()('updateTransaction', { id: x.a, changes: { payee: 'Renamed' } });
+      expect(doc().statements[x.id]?.status).toBe('reconciled');
+      change(x);
+      expect(doc().statements[x.id]?.status).toBe('open');
+      expect(getTransaction(doc(), x.b)?.reconciled).toBeUndefined();
+      expect(doc().balanceSnapshots).toEqual({});
+      d()('deleteStatement', { id: x.id });
+    }
+  });
+
+  it('keeps a statement’s items on it when they move, except to another account', () => {
+    const cash = d()('createAccount', { name: 'Cash', type: 'cash' });
+    const other = d()('createAccount', { name: 'Other', type: 'cash' });
+    const t = { accountId: cash, date: '2026-10-03', payee: 'P', amount: 100 };
+    const transfer = d()('createTransaction', { ...t, transferAccountId: card });
+    const side = getTransaction(doc(), transfer)!.transfer!.peerId;
+    const id = statement();
+    d()('setStatementMembership', { statementId: id, ids: [side], member: true });
+    d()('updateTransaction', { id: side, changes: { date: '2026-12-20' } });
+    expect(candidates(id)).toEqual([{ date: '2026-12-20', position: 'after', checked: true }]);
+    d()('setTransferAccount', { id: transfer, accountId: other });
+    expect(getTransaction(doc(), side)?.statementId).toBeUndefined();
+  });
+
   it('reopens and deletes statements, restoring transactions', () => {
     const a = txn('2026-10-03', -150);
     const id = statement();
     d()('setStatementMembership', { statementId: id, ids: [a], member: true });
-    d()('finishStatement', { id, recordBalance: false });
+    d()('finishStatement', { id, recordBalance: true });
     d()('reopenStatement', { id });
+    expect(doc().balanceSnapshots).toEqual({});
     expect(getTransaction(doc(), a)).toMatchObject({ statementId: id });
     expect(getTransaction(doc(), a)?.reconciled).toBeUndefined();
+    d()('finishStatement', { id, recordBalance: true });
     d()('deleteStatement', { id });
     expect(getTransaction(doc(), a)?.statementId).toBeUndefined();
+    expect(doc().balanceSnapshots).toEqual({});
   });
 
   it('can close an unexplained gap with an excluded adjustment', () => {

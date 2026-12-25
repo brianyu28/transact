@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { balanceAtStart, getLedger, isLiability } from '@/domain/aggregates/balances';
 import type { Account } from '@/domain/schema/types';
 import { useFormat } from '@/hooks/useFormat';
-import { isISODate, today } from '@/lib/date';
+import { parseTypedDate, today } from '@/lib/date';
 import { SignToggle } from '@/components/SignToggle/SignToggle';
 import { parseMoney, toggleSignInput } from '@/lib/money';
 import { tryRun } from '@/store/actions';
@@ -18,7 +18,7 @@ interface UpdateBalanceDialogProps {
 
 /**
  * Records the account's real balance on a date. For liabilities the user enters the
- * amount owed (stored as a negative balance). Shows how it differs from what the
+ * amount owed (stored as a negative balance), negative if it's overpaid. Shows how it differs from what the
  * transactions imply, and what that difference will be recorded as.
  */
 export function UpdateBalanceDialog({ account, onClose }: UpdateBalanceDialogProps) {
@@ -38,23 +38,23 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
   const index = useDocStore((s) => s.index);
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
   const format = useFormat();
-  const [date, setDate] = useState(today());
+  const [dateText, setDateText] = useState(today());
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const liability = isLiability(account);
 
-  const validDate = isISODate(date);
+  const date = parseTypedDate(dateText);
   const implied =
-    index && snapshots && validDate
+    index && snapshots && date
       ? balanceAtStart(getLedger({ balanceSnapshots: snapshots }, index, account.id), date)
       : null;
-  const parsed = parseMoney(amount);
-  const balance = parsed === null ? null : liability ? -Math.abs(parsed) : parsed;
+  const parsed = parseMoney(amount, format.locale);
+  const balance = parsed === null ? null : liability ? 0 - parsed : parsed;
   const difference = balance !== null && implied !== null ? balance - implied : null;
   const kind = INVESTMENT_TYPES.has(account.type) ? 'market change' : 'balance adjustment';
 
   const save = () => {
-    if (balance === null || !validDate) return;
+    if (balance === null || !date) return;
     if (tryRun('createSnapshot', { accountId: account.id, date, balance, note })) onClose();
   };
 
@@ -68,9 +68,9 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
       <TextInput
         type="date"
         label="Balance at the start of"
-        value={date}
+        value={dateText}
         onChange={(e) => {
-          setDate(e.currentTarget.value);
+          setDateText(e.currentTarget.value);
         }}
         mb="sm"
       />
@@ -79,15 +79,17 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
         label={liability ? 'Amount owed' : 'Balance'}
         inputMode="decimal"
         placeholder="0.00"
-        // Amounts owed ignore the sign, so only other balances get the ± button.
+        description={
+          liability && balance !== null && balance > 0
+            ? `Overpaid: you have a ${format.money(balance)} credit`
+            : undefined
+        }
         leftSection={
-          liability ? undefined : (
-            <SignToggle
-              onToggle={() => {
-                setAmount(toggleSignInput(amount));
-              }}
-            />
-          )
+          <SignToggle
+            onToggle={() => {
+              setAmount(toggleSignInput(amount));
+            }}
+          />
         }
         value={amount}
         onChange={(e) => {
@@ -130,7 +132,7 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
         <Button variant="default" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={balance === null || !validDate}>
+        <Button type="submit" disabled={balance === null || !date}>
           Save balance
         </Button>
       </Group>
