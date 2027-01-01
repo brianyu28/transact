@@ -20,5 +20,6 @@ export function indexContents(index: DocIndex) {
     accountDailyDelta: plain(index.accountDailyDelta),
     unreconciled: plain(index.unreconciled),
     byStatement: plain(index.byStatement),
+    statementDailyDelta: plain(index.statementDailyDelta),
   };
 }

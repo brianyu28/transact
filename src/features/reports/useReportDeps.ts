@@ -8,6 +8,7 @@ export function useReportDeps() {
     categories: useDocStore((s) => s.doc?.categories),
     accounts: useDocStore((s) => s.doc?.accounts),
     snapshots: useDocStore((s) => s.doc?.balanceSnapshots),
+    statements: useDocStore((s) => s.doc?.statements),
     budgets: useDocStore((s) => s.doc?.budgets),
     settings: useDocStore((s) => s.doc?.settings),
     transactions: useDocStore((s) => s.doc?.transactions),

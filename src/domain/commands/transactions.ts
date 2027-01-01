@@ -177,16 +177,9 @@ type EditableKey =
 export type TransactionChanges = { [K in EditableKey]?: Transaction[K] | undefined };
 
 /** Whether changes make the balance of the statement a transaction is on wrong. */
-function changesStatement(
-  draft: Draft<DocModel>,
-  t: Transaction,
-  changes: TransactionChanges,
-): boolean {
-  const end = draft.statements[t.statementId ?? '']?.endDate;
-  if (end === undefined) return false;
+function changesStatement(t: Transaction, changes: TransactionChanges): boolean {
   return (
     (changes.amount !== undefined && changes.amount !== t.amount) ||
-    (changes.date !== undefined && changes.date > end !== t.date > end) ||
     ('reconciled' in changes && !changes.reconciled)
   );
 }
@@ -226,7 +219,7 @@ function applyTransactionChanges(
   if (peer && changes.accountId === peer.accountId) {
     throw new CommandError('A transfer needs two different accounts.');
   }
-  if (changesStatement(draft, t, changes)) reopenStatementOf(draft, t, now);
+  if (changesStatement(t, changes)) reopenStatementOf(draft, t, now);
   if (changes.accountId !== undefined && changes.accountId !== t.accountId)
     leaveStatement(draft, t, now);
   applyChanges(t, {

@@ -48,10 +48,11 @@ export function useAccountBalances(range: RangeSelection): BalancesView | null {
   const indexVersion = useDocStore((s) => s.indexVersion);
   const accounts = useDocStore((s) => s.doc?.accounts);
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
+  const statements = useDocStore((s) => s.doc?.statements);
 
   return useMemo(() => {
-    if (!index || !accounts || !snapshots) return null;
-    const model = { accounts, balanceSnapshots: snapshots };
+    if (!index || !accounts || !snapshots || !statements) return null;
+    const model = { accounts, balanceSnapshots: snapshots, statements };
     const today = todayDate();
     const dates = sampleDates(range, today, firstDataDate(model, index));
     const series = netWorthSeries(model, index, dates);
@@ -76,5 +77,5 @@ export function useAccountBalances(range: RangeSelection): BalancesView | null {
     return { today, series, current, rangeChange, accounts: summaries };
     // indexVersion: transactions changed (the index is mutated in place).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, indexVersion, accounts, snapshots, range]);
+  }, [index, indexVersion, accounts, snapshots, statements, range]);
 }

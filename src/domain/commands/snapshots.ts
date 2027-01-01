@@ -22,6 +22,8 @@ export const createSnapshot = defineCommand<
     );
     if (existing) {
       existing.balance = balance;
+      // A statement's balance is calculated, so what's entered would be ignored otherwise.
+      existing.source = source ?? 'manual';
       applyChanges(existing, { note: checkNote(note) });
       existing.updatedAt = now;
       return existing.id;
@@ -47,6 +49,7 @@ export const updateSnapshot = defineCommand<{
   label: 'Edit balance',
   run(draft, { id, changes }, { now }) {
     const s = required(draft.balanceSnapshots[id], 'Balance');
+    if (changes.date !== undefined || changes.balance !== undefined) s.source = 'manual';
     if (changes.date !== undefined) s.date = checkDate(changes.date);
     if (changes.balance !== undefined) s.balance = changes.balance;
     if (changes.note !== undefined) applyChanges(s, { note: checkNote(changes.note) });

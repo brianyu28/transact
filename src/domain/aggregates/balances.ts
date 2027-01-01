@@ -9,6 +9,9 @@
  * Where a snapshot disagrees with the balance implied by the previous snapshot plus the
  * transactions in between, the difference is an "adjustment": market change for an
  * investment account, or an unexplained discrepancy for a bank or card account.
+ *
+ * A snapshot recorded by finishing a statement is recalculated from the statement and the
+ * transactions, so changing a transaction afterwards changes it too.
  */
 import { addDays, type ISODate } from '@/lib/date';
 import { getTransaction, type DocModel } from '../model';
@@ -20,9 +23,11 @@ import {
   type Id,
   type Transaction,
 } from '../schema/types';
+import { statementBalances } from '../statements/statementBalances';
 import { idFromKey, sortKey, type DocIndex } from './docIndex';
 
 export interface Anchor {
+  /** The snapshot, with its current balance if it came from a statement. */
   snapshot: BalanceSnapshot;
   /** Balance the transactions alone imply at this date (from the previous anchor). */
   implied: Cents;
@@ -130,19 +135,42 @@ export function balanceAtEnd(ledger: AccountLedger, date: ISODate): Cents {
 
 // ── Cached access ────────────────────────────────────────────────────────────
 
+/** The document parts balances depend on, besides the index. */
+export type BalanceSources = Pick<DocModel, 'balanceSnapshots' | 'statements'>;
+
 interface CacheEntry {
   version: number;
   snapshots: DocModel['balanceSnapshots'];
+  statements: DocModel['statements'];
   ledger: AccountLedger;
 }
 const caches = new WeakMap<DocIndex, Map<Id, CacheEntry>>();
 
-/** The account's ledger, rebuilt only when its transactions or the snapshots change. */
-export function getLedger(
-  doc: Pick<DocModel, 'balanceSnapshots'>,
-  index: DocIndex,
-  accountId: Id,
-): AccountLedger {
+/** An account's snapshots, with the ones recorded by finished statements brought up to date. */
+function currentSnapshots(doc: BalanceSources, index: DocIndex, accountId: Id): BalanceSnapshot[] {
+  const snapshots = Object.values(doc.balanceSnapshots).filter((s) => s.accountId === accountId);
+  if (!snapshots.some((s) => s.source === 'statement')) return snapshots;
+  const statements = Object.values(doc.statements).filter((s) => s.accountId === accountId);
+  const balances = statementBalances(
+    statements,
+    index.accountDailyDelta.get(accountId),
+    index.statementDailyDelta,
+  );
+  const finished = new Map(
+    statements
+      .filter((s) => s.status === 'reconciled')
+      .map((s) => [addDays(s.endDate, 1), s] as const),
+  );
+  return snapshots.map((snapshot) => {
+    const statement = snapshot.source === 'statement' ? finished.get(snapshot.date) : undefined;
+    // Earlier versions kept the source when a balance was typed over it; keep what was typed.
+    if (!statement || snapshot.updatedAt > (statement.reconciledAt ?? '')) return snapshot;
+    return { ...snapshot, balance: balances.get(statement.id) ?? snapshot.balance };
+  });
+}
+
+/** The account's ledger, rebuilt only when its transactions, snapshots or statements change. */
+export function getLedger(doc: BalanceSources, index: DocIndex, accountId: Id): AccountLedger {
   let cache = caches.get(index);
   if (!cache) {
     cache = new Map();
@@ -150,10 +178,24 @@ export function getLedger(
   }
   const version = index.accountVersions.get(accountId) ?? 0;
   const hit = cache.get(accountId);
-  if (hit && hit.version === version && hit.snapshots === doc.balanceSnapshots) return hit.ledger;
-  const snapshots = Object.values(doc.balanceSnapshots).filter((s) => s.accountId === accountId);
-  const ledger = buildLedger(accountId, index.accountDailyDelta.get(accountId), snapshots);
-  cache.set(accountId, { version, snapshots: doc.balanceSnapshots, ledger });
+  if (
+    hit &&
+    hit.version === version &&
+    hit.snapshots === doc.balanceSnapshots &&
+    hit.statements === doc.statements
+  )
+    return hit.ledger;
+  const ledger = buildLedger(
+    accountId,
+    index.accountDailyDelta.get(accountId),
+    currentSnapshots(doc, index, accountId),
+  );
+  cache.set(accountId, {
+    version,
+    snapshots: doc.balanceSnapshots,
+    statements: doc.statements,
+    ledger,
+  });
   return ledger;
 }
 
@@ -173,7 +215,7 @@ export interface NetWorthPoint {
 
 /** Net worth at the end of each sample date. Cost: O(accounts × samples × log n). */
 export function netWorthSeries(
-  doc: Pick<DocModel, 'accounts' | 'balanceSnapshots'>,
+  doc: BalanceSources & Pick<DocModel, 'accounts'>,
   index: DocIndex,
   sampleDates: readonly ISODate[],
 ): NetWorthPoint[] {
@@ -195,7 +237,7 @@ export function netWorthSeries(
 
 /** Earliest date with any balance data across all accounts. */
 export function firstDataDate(
-  doc: Pick<DocModel, 'accounts' | 'balanceSnapshots'>,
+  doc: BalanceSources & Pick<DocModel, 'accounts'>,
   index: DocIndex,
 ): ISODate | null {
   let first: ISODate | null = null;
@@ -217,7 +259,7 @@ export function adjustmentsBetween(ledger: AccountLedger, from: ISODate, to: ISO
 
 /** Balance of the transaction's account right after this transaction (same-day order: `sortKey`). */
 export function balanceAfterTransaction(
-  doc: Pick<DocModel, 'balanceSnapshots' | 'transactions'>,
+  doc: BalanceSources & Pick<DocModel, 'transactions'>,
   index: DocIndex,
   t: Transaction,
 ): Cents {

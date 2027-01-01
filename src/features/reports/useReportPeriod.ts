@@ -36,6 +36,7 @@ export function useReportPeriod(range: RangeSelection): ReportPeriod {
   const index = useDocStore((s) => s.index);
   const accounts = useDocStore((s) => s.doc?.accounts);
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
+  const statements = useDocStore((s) => s.doc?.statements);
   return useMemo(() => {
     const now = today();
     if (range.key === 'mtd') return reportPeriod(startOfMonth(now), now, 'month-to-date');
@@ -43,11 +44,11 @@ export function useReportPeriod(range: RangeSelection): ReportPeriod {
     if (range.key === 'custom')
       return reportPeriod(range.from, range.to < range.from ? range.from : range.to);
     const first =
-      index && accounts && snapshots
-        ? firstDataDate({ accounts, balanceSnapshots: snapshots }, index)
+      index && accounts && snapshots && statements
+        ? firstDataDate({ accounts, balanceSnapshots: snapshots, statements }, index)
         : null;
     return reportPeriod(startOfMonth(first ?? now), now);
-  }, [range, index, accounts, snapshots]);
+  }, [range, index, accounts, snapshots, statements]);
 }
 
 /** Short column labels: months as "Nov" (with the year at boundaries), days as "Nov 3" / "4". */

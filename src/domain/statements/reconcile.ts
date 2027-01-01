@@ -14,6 +14,7 @@ import { balanceAtStart, getLedger } from '../aggregates/balances';
 import { idFromKey, type DocIndex } from '../aggregates/docIndex';
 import { getTransaction, iterateTransactions, type DocModel } from '../model';
 import type { Cents, Id, Statement, Transaction } from '../schema/types';
+import { statementBalances } from './statementBalances';
 
 export type CandidatePosition = 'earlier' | 'before' | 'in' | 'after';
 
@@ -119,38 +120,28 @@ export function statementSummary(
   };
 }
 
-/**
- * The account's own balance at the end of the statement's last day. It differs from the
- * closing balance by what the bank and the account count on different days: outstanding
- * items (dated by then, but not on a statement by then) are added, and items on the
- * statement dated after it are left out.
- *
- * The opening balance is taken to include everything before the statement. Statements that
- * each open with the previous one's closing balance count as one, so an item stays
- * outstanding until some statement has it.
- */
+/** `statementBalances` for one statement, from the transactions themselves (scans them all). */
 export function balanceAfterStatement(
   doc: Pick<DocModel, 'transactions' | 'statements'>,
   statement: Statement,
 ): Cents {
-  const earlier = Object.values(doc.statements)
-    .filter((s) => s.accountId === statement.accountId && s.endDate < statement.startDate)
-    .sort((a, b) => (a.endDate < b.endDate ? 1 : -1));
-  const settled = new Set([statement.id, ...earlier.map((s) => s.id)]);
-  let first = statement;
-  for (const s of earlier) {
-    if (s.closingBalance !== first.openingBalance) break;
-    first = s;
-  }
-  let balance = statement.closingBalance;
+  const { accountId } = statement;
+  const accountDelta = new Map<ISODate, Cents>();
+  const statementDelta = new Map<Id, Map<ISODate, Cents>>();
+  const add = (map: Map<ISODate, Cents>, t: Transaction) =>
+    map.set(t.date, (map.get(t.date) ?? 0) + t.amount);
   for (const t of iterateTransactions(doc)) {
-    if (t.accountId !== statement.accountId) continue;
-    const cleared = t.statementId !== undefined && settled.has(t.statementId);
-    if (t.date > statement.endDate) {
-      if (cleared) balance -= t.amount;
-    } else if (!cleared && t.date >= first.startDate) balance += t.amount;
+    if (t.accountId !== accountId) continue;
+    add(accountDelta, t);
+    if (t.statementId === undefined) continue;
+    const delta = statementDelta.get(t.statementId) ?? new Map<ISODate, Cents>();
+    statementDelta.set(t.statementId, add(delta, t));
   }
-  return balance;
+  const statements = Object.values(doc.statements).filter((s) => s.accountId === accountId);
+  return (
+    statementBalances(statements, accountDelta, statementDelta).get(statement.id) ??
+    statement.closingBalance
+  );
 }
 
 /** All transactions on a statement (scans only that account). */

@@ -241,6 +241,7 @@ patch in O(log n), or rebuilt when a step changes more than a few hundred transa
 | `categoryByMonth`             | Rollup: month → category → summed split amounts (reports, budgets); uncategorized money in and out are kept apart |
 | `accountDailyDelta`           | Per account, net change per day with prefix sums (balances)                                                       |
 | `unreconciled`, `byStatement` | Reconciliation candidates and statement contents                                                                  |
+| `statementDailyDelta`         | Per statement, net change per day (statement balances)                                                            |
 
 Within a day, the register (newest first) lists the most recently entered transaction first,
 then payee A–Z, then amount; `sortKey` encodes that order as a plain string.
@@ -292,6 +293,9 @@ An account's balance is determined by **snapshots plus transactions** (`aggregat
   the difference is an **adjustment**. For investment and property accounts this is market change,
   which is how balance-only accounts work. For bank and card accounts it is an unexplained
   discrepancy, and the UI flags it.
+- A snapshot recorded by a finished statement is recalculated from the statement and the current
+  transactions (see §12), so its stored balance is only a copy. A balance the user enters over the
+  snapshot makes the snapshot a manual one, which is never recalculated.
 - Net worth on a date is the sum of all account balances. Liabilities are negative.
 - Charts sample balances at monthly or daily points (`aggregates/sampling.ts`). They never plot raw
   transactions.
@@ -400,6 +404,11 @@ balances, and a status of `open` or `reconciled`.
   balance as a snapshot (`source: 'statement'`) at the start of the day after the statement ends.
   That is the closing balance plus outstanding items (dated by then, but not on a statement yet),
   minus items on the statement dated after it, so recording it doesn't move the account's balance.
+- `getLedger` recalculates that balance whenever transactions or statements change
+  (`statements/statementBalances.ts`), so adding, editing or deleting an outstanding item after
+  finishing keeps the account's balance right.
+- A statement whose opening balance doesn't match the previous closing balance is taken to open
+  with everything dated before the statement included.
 - A reconciled statement can be reopened, which also removes the snapshot. Changes that make its
   balance wrong (to an item's amount or account, unreconciling, removing or deleting it) reopen it,
   with a message that offers Undo.

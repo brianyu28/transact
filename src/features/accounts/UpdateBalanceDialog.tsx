@@ -37,6 +37,7 @@ export function UpdateBalanceDialog({ account, onClose }: UpdateBalanceDialogPro
 function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: () => void }) {
   const index = useDocStore((s) => s.index);
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
+  const statements = useDocStore((s) => s.doc?.statements);
   const format = useFormat();
   const [dateText, setDateText] = useState(today());
   const [amount, setAmount] = useState('');
@@ -45,8 +46,11 @@ function UpdateBalanceForm({ account, onClose }: { account: Account; onClose: ()
 
   const date = parseTypedDate(dateText);
   const implied =
-    index && snapshots && date
-      ? balanceAtStart(getLedger({ balanceSnapshots: snapshots }, index, account.id), date)
+    index && snapshots && statements && date
+      ? balanceAtStart(
+          getLedger({ balanceSnapshots: snapshots, statements }, index, account.id),
+          date,
+        )
       : null;
   const parsed = parseMoney(amount, format.locale);
   const balance = parsed === null ? null : liability ? 0 - parsed : parsed;

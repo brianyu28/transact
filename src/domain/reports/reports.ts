@@ -393,7 +393,7 @@ export interface NetWorthChange {
 
 /** How net worth changed in each column, split into transactions vs. balance updates. */
 export function netWorthChanges(
-  doc: Pick<DocModel, 'accounts' | 'balanceSnapshots'>,
+  doc: Pick<DocModel, 'accounts' | 'balanceSnapshots' | 'statements'>,
   index: DocIndex,
   columns: readonly Span[],
   today: ISODate,

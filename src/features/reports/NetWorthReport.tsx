@@ -13,15 +13,20 @@ import t from './reportTable.module.scss';
 
 /** How net worth changed each month: what you saved vs. what markets (balance updates) did. */
 export function NetWorthReport({ period }: { period: ReportPeriod }) {
-  const { index, indexVersion, accounts, snapshots } = useReportDeps();
+  const { index, indexVersion, accounts, snapshots, statements } = useReportDeps();
   const format = useFormat();
   const rows = useMemo(
     () =>
-      index && accounts && snapshots
-        ? netWorthChanges({ accounts, balanceSnapshots: snapshots }, index, period.columns, today())
+      index && accounts && snapshots && statements
+        ? netWorthChanges(
+            { accounts, balanceSnapshots: snapshots, statements },
+            index,
+            period.columns,
+            today(),
+          )
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- indexVersion tracks in-place index changes.
-    [index, indexVersion, accounts, snapshots, period],
+    [index, indexVersion, accounts, snapshots, statements, period],
   );
   const saved = rows.reduce((s, r) => s + r.saved, 0);
   const market = rows.reduce((s, r) => s + r.market, 0);

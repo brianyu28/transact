@@ -17,9 +17,10 @@ export function useAccountDetail(accountId: Id, range: RangeSelection): AccountD
   const index = useDocStore((s) => s.index);
   const indexVersion = useDocStore((s) => s.indexVersion);
   const snapshots = useDocStore((s) => s.doc?.balanceSnapshots);
+  const statements = useDocStore((s) => s.doc?.statements);
   return useMemo(() => {
-    if (!index || !snapshots) return null;
-    const ledger = getLedger({ balanceSnapshots: snapshots }, index, accountId);
+    if (!index || !snapshots || !statements) return null;
+    const ledger = getLedger({ balanceSnapshots: snapshots, statements }, index, accountId);
     const today = todayDate();
     const dates = sampleDates(range, today, ledger.firstDate);
     return {
@@ -30,5 +31,5 @@ export function useAccountDetail(accountId: Id, range: RangeSelection): AccountD
       values: dates.map((d) => balanceAtEnd(ledger, d)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- indexVersion tracks in-place index changes.
-  }, [index, indexVersion, snapshots, accountId, range]);
+  }, [index, indexVersion, snapshots, statements, accountId, range]);
 }

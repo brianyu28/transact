@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { balanceAtEnd, getLedger } from '@/domain/aggregates/balances';
+import type { StatementInput } from '@/domain/commands/statements';
 import { getTransaction } from '@/domain/model';
 import { createEmptyDocument } from '@/domain/schema/defaults';
 import {
@@ -133,6 +134,132 @@ describe('reconciliation', () => {
     expect(balance()).toBe(-28000);
     finish(next('2026-12', '2026-12-31', -28000), [uncashed]);
     expect(balance()).toBe(-28000);
+  });
+
+  describe('with a charge dated in October that posts in November', () => {
+    const ledger = () => getLedger(doc(), s().index!, card);
+    const balance = (date = '2026-11-15') => balanceAtEnd(ledger(), date);
+    const adjustments = () => ledger().anchors.map((a) => a.adjustment);
+    const recorded = () =>
+      Object.values(doc().balanceSnapshots).find((b) => b.source === 'statement')!;
+    const finish = (input: Partial<StatementInput>, ids: string[]) => {
+      const id = d()('createStatement', {
+        accountId: card,
+        startDate: '2026-10-01',
+        endDate: '2026-10-31',
+        openingBalance: 0,
+        closingBalance: -10000,
+        ...input,
+      });
+      d()('setStatementMembership', { statementId: id, ids, member: true });
+      d()('finishStatement', { id, recordBalance: true });
+      return id;
+    };
+    const november = { startDate: '2026-11-01', endDate: '2026-11-30', openingBalance: -10000 };
+    let october: string;
+    let posted: string;
+    let late: string;
+
+    beforeEach(() => {
+      d()('createSnapshot', { accountId: card, date: '2026-10-01', balance: 0 });
+      posted = txn('2026-10-10', -100);
+      late = txn('2026-10-30', -40);
+      october = finish({}, [posted]);
+    });
+
+    it('keeps the charge in the balance until and after it posts', () => {
+      expect(balance()).toBe(-14000);
+      finish({ ...november, closingBalance: -14000 }, [late]);
+      expect(balance()).toBe(-14000);
+      expect(balance('2026-12-15')).toBe(-14000);
+      expect(adjustments()).toEqual([0, 0, 0]);
+    });
+
+    it('follows changes made after the statement is finished', () => {
+      const steps: [() => unknown, number][] = [
+        [
+          () => {
+            d()('updateTransaction', { id: late, changes: { amount: -5000 } });
+          },
+          -15000,
+        ],
+        [
+          () => {
+            d()('updateTransaction', { id: late, changes: { date: '2026-11-02' } });
+          },
+          -15000,
+        ],
+        [() => txn('2026-10-29', -7), -15700],
+        [
+          () => {
+            d()('deleteTransactions', { ids: [late] });
+          },
+          -10700,
+        ],
+        // Redating an item on the statement, even past its end, doesn't reopen it.
+        [
+          () => {
+            d()('updateTransaction', { id: posted, changes: { date: '2026-11-03' } });
+          },
+          -10700,
+        ],
+      ];
+      for (const [change, expected] of steps) {
+        change();
+        expect(balance()).toBe(expected);
+        expect(adjustments()).toEqual([0, 0]);
+      }
+      expect(doc().statements[october]?.status).toBe('reconciled');
+      s().undo();
+      s().undo();
+      expect(balance()).toBe(-15700);
+    });
+
+    it('corrects balances recorded without the charge by earlier versions', () => {
+      const file = structuredClone(doc());
+      file.balanceSnapshots[recorded().id]!.balance = -10000;
+      store.getState().load(file);
+      expect(balance()).toBe(-14000);
+      expect(ledger().anchors[1]?.snapshot.balance).toBe(-14000);
+    });
+
+    it('keeps a balance entered over the statement’s', () => {
+      const input = { accountId: card, date: '2026-11-01', balance: -12000 };
+      const file = structuredClone(doc());
+      // Earlier versions left the source as the statement.
+      Object.assign(file.balanceSnapshots[recorded().id]!, {
+        balance: -12000,
+        updatedAt: '2999-01-01T00:00:00.000Z',
+      });
+      d()('createSnapshot', input);
+      expect(recorded()).toBeUndefined();
+      expect(balance()).toBe(-12000);
+      store.getState().load(file);
+      expect(balance()).toBe(-12000);
+    });
+
+    it('counts an item once when statements share a day', () => {
+      const shared = txn('2026-11-30', -5);
+      finish({ ...november, closingBalance: -14500 }, [late, shared]);
+      finish(
+        {
+          startDate: '2026-11-30',
+          endDate: '2026-12-31',
+          openingBalance: -14500,
+          closingBalance: -14500,
+        },
+        [],
+      );
+      expect(balance('2027-01-15')).toBe(-14500);
+      expect(adjustments()).toEqual([0, 0, 0, 0]);
+    });
+
+    it('takes an opening balance that doesn’t follow on to include earlier items', () => {
+      txn('2026-11-20', -3);
+      finish({ ...november, openingBalance: -14000, closingBalance: -14000 }, []);
+      expect(balance()).toBe(-14000);
+      expect(balance('2026-12-15')).toBe(-14300);
+    });
   });
 
   it('reopens a finished statement when a change breaks its balance', () => {

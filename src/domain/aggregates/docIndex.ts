@@ -113,6 +113,8 @@ export class DocIndex {
   readonly unreconciled = new Map<Id, Set<string>>();
   /** Per statement, sort keys of its transactions. */
   readonly byStatement = new Map<Id, Set<string>>();
+  /** statement → date → net change on that day, from the transactions on the statement. */
+  readonly statementDailyDelta = new Map<Id, Map<ISODate, Cents>>();
   /** Incremented on every change. */
   version = 0;
   /** Per-account change counters (for caching balance series). */
@@ -200,6 +202,14 @@ export class DocIndex {
       this.accountDailyDelta.set(t.accountId, daily);
     }
     addTo(daily, t.date, sign * t.amount);
+    if (t.statementId) {
+      let onStatement = this.statementDailyDelta.get(t.statementId);
+      if (!onStatement) {
+        onStatement = new Map();
+        this.statementDailyDelta.set(t.statementId, onStatement);
+      }
+      addTo(onStatement, t.date, sign * t.amount);
+    }
     this.accountVersions.set(t.accountId, (this.accountVersions.get(t.accountId) ?? 0) + 1);
 
     if (t.transfer) return;
